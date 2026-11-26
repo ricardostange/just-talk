@@ -1,4 +1,9 @@
+param(
+    [string]$InstallerPath = 'out/JustTalkSetup.exe',
+    [switch]$ComparePayload
+)
 $ErrorActionPreference = 'Stop'
+
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -10,13 +15,13 @@ public static class Win {
     [DllImport("user32")] public static extern bool UnregisterHotKey(IntPtr w, int id);
 }
 '@
-$installer = (Resolve-Path out/JustTalkSetup.exe).Path
+$installer = (Resolve-Path $InstallerPath).Path
 $p = Start-Process -FilePath $installer -ArgumentList '/quiet' -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
 $exe = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/JustTalk/JustTalk.exe'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Just Talk.lnk'
 if (!(Test-Path $link) -or !(Test-Path $exe)) { throw 'Missing installed app or shortcut.' }
-if ((Get-FileHash $exe).Hash -ne (Get-FileHash out/JustTalk.exe).Hash) { throw 'Installed payload is different from the build.' }
+if ($ComparePayload -and (Get-FileHash $exe).Hash -ne (Get-FileHash out/JustTalk.exe).Hash) { throw 'Installed payload is different from the build.' }
 if (!(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/JustTalk').UninstallString) { throw 'Missing uninstaller.' }
 
 function Open-App {

@@ -58,7 +58,7 @@ static void savesettings(void){
     REGHANDLE reg=0;bool ok=!RegCreateKeyExW(HKCU,CFG,0,0,0,2,0,&reg,0);
     if(ok){
         W pref[92]={0}; pref[0]=(W)selected;wcscpy(pref+1,name);
-        ok=!RegSetValueExW(reg,L"Preferences",0,3,pref,(wcslen(name)+2)*sizeof(W));
+        ok=!RegSetValueExW(reg,L"Preferences",0,3,(const unsigned char*)pref,(wcslen(name)+2)*sizeof(W));
         RegCloseKey(reg);
     }
     if(!ok){if(change)UnregisterHotKey(mainwin,newid);alert(L"Windows could not save your preferences.");return;}
@@ -285,7 +285,7 @@ static void complete(Session*s){
     if(s->result&&*s->result){free(recover);recover=s->result;s->result=0;}
     release_session(s);
 }
-static IP procedure(H window,D message,UP w,IP l){
+static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
     switch(message){
     case 0x111:
         if((w&0xffff)==4&&!active)savesettings();

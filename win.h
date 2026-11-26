@@ -21,12 +21,14 @@
 typedef DWORD D; typedef WORD U; typedef BOOL B; typedef WPARAM UP; typedef LPARAM IP;
 typedef void *H; typedef WCHAR W; typedef LPCWSTR S;
 #define HKCU HKEY_CURRENT_USER
+typedef HWND GUIWINDOW; typedef UINT GUIMESSAGE;
 typedef HKEY REGHANDLE; typedef HWAVEIN MICROPHONE; typedef WINHTTP_WEB_SOCKET_BUFFER_TYPE FRAME_TYPE;
 typedef WNDCLASSW CLASS; typedef GUITHREADINFO FOCUS; typedef MONITORINFO MONITOR;
 typedef CREDENTIALW CRED; typedef WAVEFORMATEX WAVEFMT; typedef CRITICAL_SECTION LOCK;
 #else
 typedef uint32_t D; typedef uint16_t U; typedef int B; typedef uintptr_t UP; typedef intptr_t IP;
 typedef void *H; typedef __WCHAR_TYPE__ W; typedef const W *S;
+typedef H GUIWINDOW; typedef D GUIMESSAGE;
 typedef H REGHANDLE; typedef H MICROPHONE; typedef int FRAME_TYPE;
 typedef struct {int x,y;} POINT;
 typedef struct {int left,top,right,bottom;} RECT;

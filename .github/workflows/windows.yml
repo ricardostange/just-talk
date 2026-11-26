@@ -18,7 +18,13 @@ jobs:
       - name: Test installation and saved settings
         shell: pwsh
         timeout-minutes: 3
-        run: ./tests/windows.ps1
+        run: ./tests/windows.ps1 -ComparePayload
+      - name: Test the direct-download installer
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          Remove-ItemProperty -Path HKCU:/Software/JustTalk -Name Preferences
+          ./tests/windows.ps1 -InstallerPath downloads/JustTalkSetup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: JustTalk-Windows-x64

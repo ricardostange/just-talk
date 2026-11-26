@@ -47,7 +47,7 @@ static bool writefile(S name,const unsigned char*data,D n){
     if(f==(H)(IP)-1)return false;D wrote=0;bool ok=WriteFile(f,data,n,&wrote,0)&&wrote==n&&FlushFileBuffers(f);
     CloseHandle(f);return ok;
 }
-static bool setstr(H reg,S name,S value){return !RegSetValueExW(reg,name,0,1,value,(wcslen(value)+1)*2);}
+static bool setstr(H reg,S name,S value){return !RegSetValueExW(reg,name,0,1,(const unsigned char*)value,(wcslen(value)+1)*2);}
 static const W remove_cmd[]=L"\" -NoProfile -Command \""
     L"Add-Type -AssemblyName System.Windows.Forms; "
     L"if([Windows.Forms.MessageBox]::Show('Remove Just Talk from this account?','Just Talk','YesNo') -ne 'Yes'){exit}; "
@@ -65,7 +65,7 @@ static bool registration(S exe){
     REGHANDLE k=0;if(RegCreateKeyExW(HKCU,UNKEY,0,0,0,2,0,&k,0))return false;
     D one=1;bool ok=setstr(k,L"DisplayName",APP)&&setstr(k,L"DisplayVersion",L"1.0.0")&&
        setstr(k,L"DisplayIcon",exe)&&setstr(k,L"UninstallString",cmd)&&
-       !RegSetValueExW(k,L"NoModify",0,4,&one,4)&&!RegSetValueExW(k,L"NoRepair",0,4,&one,4);
+       !RegSetValueExW(k,L"NoModify",0,4,(const unsigned char*)&one,4)&&!RegSetValueExW(k,L"NoRepair",0,4,(const unsigned char*)&one,4);
     RegCloseKey(k);return ok;
 }
 static int install(bool quiet){
