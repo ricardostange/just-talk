@@ -19,17 +19,17 @@ jobs:
         shell: pwsh
         timeout-minutes: 3
         run: ./tests/windows.ps1 -ComparePayload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JustTalk-Windows-x64
+          path: out/JustTalkSetup.exe
+          if-no-files-found: error
       - name: Test the direct-download installer
         shell: pwsh
         timeout-minutes: 3
         run: |
           Remove-ItemProperty -Path HKCU:/Software/JustTalk -Name Preferences
           ./tests/windows.ps1 -InstallerPath downloads/JustTalkSetup.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: JustTalk-Windows-x64
-          path: out/JustTalkSetup.exe
-          if-no-files-found: error
   protocol-tests:
     runs-on: ubuntu-latest
     steps:

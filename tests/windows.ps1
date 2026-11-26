@@ -30,7 +30,11 @@ function Open-App {
         Start-Sleep -Milliseconds 100
         $app.Refresh()
         if ($app.HasExited) { throw "App exited at startup: $($app.ExitCode)" }
-        if ($app.MainWindowHandle -ne [IntPtr]::Zero) { return $app }
+        if ($app.MainWindowHandle -ne [IntPtr]::Zero -and
+            [Win]::GetDlgItem($app.MainWindowHandle,5) -ne [IntPtr]::Zero) {
+            $null=$app.WaitForInputIdle(3000)
+            return $app
+        }
     }
     throw 'Settings window did not open.'
 }
