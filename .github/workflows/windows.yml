@@ -1,0 +1,34 @@
+name: Build Windows installer
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app and installer
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\mingw64\bin;$env:Path"
+          ./build.ps1
+      - name: Test installation and saved settings
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./tests/windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JustTalk-Windows-x64
+          path: out/JustTalkSetup.exe
+          if-no-files-found: error
+  protocol-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise live and second-pass dictation with simulated endpoints
+        run: |
+          gcc -std=c11 -D_GNU_SOURCE -fshort-wchar -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread tests/protocol.c -o /tmp/just-talk-check
+          /tmp/just-talk-check
