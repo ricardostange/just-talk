@@ -51,18 +51,15 @@ function Assert-HotkeyReserved {
 $app = Open-App
 try {
     $h = $app.MainWindowHandle
-    $combo=[Win]::GetDlgItem($h,2)
-    if ([Win]::Send($combo,0x147,0,0).ToInt32() -ne 0) { throw 'Wrong initial mode.' }
+    if ([Win]::GetDlgItem($h,2) -ne [IntPtr]::Zero) { throw 'Unexpected transcription mode selector.' }
     [Win]::SendMessage([Win]::GetDlgItem($h,1),0x0c,0,'ci-placeholder-key') | Out-Null
     [Win]::SendMessage([Win]::GetDlgItem($h,3),0x0c,0,'Ctrl+Shift+F9') | Out-Null
-    [Win]::Send($combo,0x14e,1,0) | Out-Null
     [Win]::Send($h,0x111,4,0) | Out-Null
     Assert-HotkeyReserved
 } finally { Close-App $app }
 $app=Open-App
 try {
-    $combo=[Win]::GetDlgItem($app.MainWindowHandle,2)
-    if ([Win]::Send($combo,0x147,0,0).ToInt32() -ne 1) { throw 'Mode was not saved.' }
+    if ([Win]::GetDlgItem($app.MainWindowHandle,2) -ne [IntPtr]::Zero) { throw 'Unexpected transcription mode selector.' }
     Assert-HotkeyReserved
 } finally { Close-App $app }
-Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, settings window, saved mode and global shortcut.'
+Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, live-only settings window and saved global shortcut.'

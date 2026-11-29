@@ -15,75 +15,89 @@ W *w16copy(W*d,S p){W*r=d;while((*d++=*p++));return r;}
 W *w16cat(W*d,S p){w16copy(d+w16len(d),p);return d;}
 static int w_equal(S a,S b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static bool contains16(S a,S b){size_t n=w16len(b);for(;*a;a++)if(!memcmp(a,b,n*2))return true;return false;}
-static Session *test_session;
-static int send_count,commits,read_count,batches,failbatch,faillive;
-static volatile int closing,ws_sent;
+static int read_count,auth_error;
+static volatile int closing,ws_sent,done;
 static pthread_t reader;
+static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static D(*receivefn)(H);
 static void *pump(void *arg){receivefn(arg);return NULL;}
 H CreateThread(H a,size_t b,D(*fn)(H),H arg,D d,D*e){receivefn=fn;assert(!pthread_create(&reader,0,pump,arg));return (H)7;}
 D WaitForSingleObject(H h,D ms){pthread_join(reader,0);return 0;}
 void Sleep(D d){usleep(d*100);}
 B CloseHandle(H h){return true;}
-void EnterCriticalSection(LOCK *l){}
-void LeaveCriticalSection(LOCK *l){}
-int MultiByteToWideChar(D a,D b,const char*s,int n,W *out,int size){int count=strlen(s)+1;if(out){assert(size>=count);for(int i=0;i<count;i++)out[i]=(unsigned char)s[i];}return count;}
+void EnterCriticalSection(LOCK *l){assert(!pthread_mutex_lock(&mutex));}
+void LeaveCriticalSection(LOCK *l){assert(!pthread_mutex_unlock(&mutex));}
 H WinHttpOpen(S a,D b,S c,S d,D e){return (H)1;}
 B WinHttpSetTimeouts(H h,int a,int b,int c,int d){return true;}
 H WinHttpConnect(H h,S host,U port,D f){assert(w_equal(host,L"api.elevenlabs.io")&&port==443);return (H)2;}
 H WinHttpOpenRequest(H h,S verb,S path,S a,S b,S*c,D flags){
- assert(flags==0x800000);
- if(w_equal(verb,L"GET")){assert(contains16(path,L"model_id=scribe_v3_live"));return (H)3;}
- assert(w_equal(verb,L"POST")&&w_equal(path,L"/v1/speech-to-text"));return (H)4;}
+    assert(flags==0x800000&&w_equal(verb,L"GET"));
+    assert(contains16(path,L"model_id=scribe_v3_live")&&contains16(path,L"commit_strategy=vad"));
+    assert(contains16(path,L"vad_silence_threshold_secs=1.5")&&!contains16(path,L"language_code"));
+    return (H)3;
+}
 B WinHttpSetOption(H h,D opt,void*p,D n){return true;}
 B WinHttpSendRequest(H h,S headers,D hn,void*body,D len,D total,UP c){
- assert(contains16(headers,L"xi-api-key: unit-test"));
- if(h==(H)4){batches++;assert(contains16(headers,L"multipart/form-data"));assert(len==total);
- char*p=memmem(body,len,"RIFF",4);assert(p&&!memcmp(p+8,"WAVEfmt ",8));
- assert(memmem(body,len,"scribe_v3\r\n",11));assert(memmem(body,len,"dictation.wav",13));
- assert(p[20]==1&&p[22]==1&&p[34]==16);
- assert(!memcmp(p+44,test_session->recording.data,test_session->recording.n));
- assert((unsigned char)p[40]+((unsigned char)p[41]<<8)==test_session->recording.n);}
- return true;}
+    assert(h==(H)3&&contains16(headers,L"xi-api-key: unit-test")&&!len&&!total);return true;
+}
 B WinHttpReceiveResponse(H h,H r){return true;}
-B WinHttpQueryHeaders(H h,D f,S s,void*out,D*n,D*i){*(D*)out=h==(H)3?(faillive?401:101):(failbatch?429:200);return true;}
+B WinHttpQueryHeaders(H h,D f,S s,void*out,D*n,D*i){*(D*)out=auth_error?401:101;return true;}
 H WinHttpWebSocketCompleteUpgrade(H h,UP b){return (H)5;}
 B WinHttpCloseHandle(H h){return true;}
 D WinHttpWebSocketShutdown(H h,U c,void*b,D n){atomic_set(&closing,1);return 0;}
-B CryptBinaryToStringA(const unsigned char*data,D n,D flags,char*out,D*size){assert(n>0&&flags==0x40000001);if(out)memcpy(out,"QQ==",5);*size=5;return true;}
-D WinHttpWebSocketSend(H h,int type,void *p,D len){assert(type==2&&strstr(p,"\"sample_rate\":16000"));send_count++;if(strstr(p,"\"commit\":true"))commits++;atomic_set(&ws_sent,send_count);return 0;}
+B CryptBinaryToStringA(const unsigned char*data,D n,D flags,char*out,D*size){
+    assert(n==BLOCK&&flags==0x40000001);
+    unsigned char expected=atomic_read(&ws_sent)<2?0x34:0;
+    for(D i=0;i<n;i++)assert(data[i]==expected);
+    if(out)memcpy(out,"QQ==",5);
+    *size=5;return true;
+}
+D WinHttpWebSocketSend(H h,int type,void *p,D len){
+    assert(type==2&&strstr(p,"\"sample_rate\":16000")&&!strstr(p,"\"commit\""));
+    atomic_set(&ws_sent,atomic_read(&ws_sent)+1);return 0;
+}
 D WinHttpWebSocketReceive(H h,void *buf,D len,D*n,int*type){
- const char*msg=NULL;
- if(read_count==0)msg="{\"message_type\":\"session_started\"}";
- if(read_count==1){while(!atomic_read(&ws_sent))usleep(100);msg="{\"message_type\":\"partial_transcript\",\"text\":\"Liv\"}";}
- if(read_count==2){while(atomic_read(&ws_sent)<3)usleep(100);msg="{\"message_type\":\"committed_transcript\",\"text\":\"Live words.\"}";}
- if(!msg){while(!atomic_read(&closing))usleep(100);*type=4;*n=0;return 0;}
- read_count++;*n=strlen(msg);*type=2;memcpy(buf,msg,*n);return 0;}
-B WinHttpReadData(H h,void*buf,D len,D*n){
- static bool sent=false;if(sent){sent=false;*n=0;return true;}
- const char*j="{\"words\":[{\"text\":\"nested\"}],\"text\":\"Second pass.\"}";*n=strlen(j);memcpy(buf,j,*n);sent=true;return true;}
-B PostMessageW(H h,D m,UP w,IP l){if(m==EV_PREVIEW)free((void*)l);return true;}
-static void session_test(bool second,bool fail_batch,bool fail_live,S expected){
- Session s={0};test_session=&s;s.twopass=second;s.auth=L"xi-api-key: unit-test\r\n";
- char a[BLOCK];memset(a,0x34,BLOCK);
- for(int i=0;i<3;i++)add_audio(&s,a,BLOCK);
- assert(s.recording.n==(second?3*BLOCK:0));s.stop=true;
- failbatch=fail_batch;faillive=fail_live;send_count=commits=read_count=batches=closing=ws_sent=0;
- transcribe(&s);
- assert(s.success&&w_equal(s.result,expected));assert(batches==(int)second);
- if(!fail_live)assert(commits==1&&send_count==4);
- assert(s.fallback==fail_batch);
- free(s.result);drop(&s.recording);drop(&s.stable);drop(&s.draft);
+    struct {int after;const char*msg;} events[]={
+        {0,"{\"message_type\":\"session_started\"}"},
+        {1,"{\"message_type\":\"partial_transcript\",\"text\":\"rascunho\"}"},
+        {1,"{\"message_type\":\"committed_transcript\",\"text\":\"  Olá!  \"}"},
+        {2,"{\"message_type\":\"committed_transcript\",\"text\":\"  \"}"},
+        {2,"{\"message_type\":\"committed_transcript\",\"text\":\"Ainda ouvindo.\"}"},
+        {2+TAIL_BLOCKS,"{\"message_type\":\"committed_transcript\",\"text\":\"Última fala.\"}"},
+    };
+    if(read_count==(int)(sizeof events/sizeof *events)){
+        while(!atomic_read(&closing))usleep(100);*type=4;*n=0;return 0;
+    }
+    while(atomic_read(&ws_sent)<events[read_count].after)usleep(100);
+    const char*msg=events[read_count++].msg;*n=strlen(msg);*type=2;memcpy(buf,msg,*n);return 0;
+}
+B PostMessageW(H h,D m,UP w,IP l){assert(m==EV_DONE);atomic_set(&done,1);return true;}
+static void *listen(void *s){transcribe(s);return NULL;}
+static void expect_segment(Session*s,const char*expected){
+    for(int i=0;i<2000;i++){
+        Buf text=take_segments(s);
+        if(text.n){assert(!strcmp(text.data,expected));drop(&text);return;}
+        drop(&text);usleep(1000);
+    }
+    assert(!"expected committed text");
 }
 int main(void){
- Shortcut k;assert(parse_shortcut(L"Ctrl+Alt+F8",&k)&&k.mods==3&&k.key==0x77);
- assert(parse_shortcut(L"Win + Shift + Space",&k)&&k.mods==12&&k.key==32);
- assert(!parse_shortcut(L"Alt+F12",&k)&&!parse_shortcut(L"Ctrl+A+B",&k)&&!parse_shortcut(L"A",&k));
- Buf b={0};assert(field("{\"words\":[{\"text\":\"wrong\"}],\"text\":\"ol\\u00e1 \\ud83c\\udf0e\"}","text",&b));
- assert(!strcmp(b.data,"olá 🌎"));drop(&b);
- session_test(false,false,false,L"Live words.");
- session_test(true,false,false,L"Second pass.");
- session_test(true,true,false,L"Live words.");
- session_test(true,false,true,L"Second pass.");
- puts("Passed shortcut parsing, Unicode JSON, live and final transcript selection, both API requests, real WAV payload, batch failure and live failure fallback.");
+    Shortcut k;assert(parse_shortcut(L"Ctrl+Alt+F8",&k)&&k.mods==3&&k.key==0x77);
+    assert(parse_shortcut(L"Win + Shift + Space",&k)&&k.mods==12&&k.key==32);
+    assert(!parse_shortcut(L"Alt+F12",&k)&&!parse_shortcut(L"Ctrl+A+B",&k)&&!parse_shortcut(L"A",&k));
+    Buf b={0};assert(field("{\"words\":[{\"text\":\"wrong\"}],\"text\":\"ol\\u00e1 \\ud83c\\udf0e\"}","text",&b));
+    assert(!strcmp(b.data,"olá 🌎"));drop(&b);
+    Session s={0};s.auth=L"xi-api-key: unit-test\r\n";
+    pthread_t worker;assert(!pthread_create(&worker,0,listen,&s));
+    char pcm[BLOCK];memset(pcm,0x34,sizeof pcm);
+    add_audio(&s,pcm,BLOCK);expect_segment(&s,"Olá!");assert(!atomic_read(&done));
+    add_audio(&s,pcm,BLOCK);expect_segment(&s,"Ainda ouvindo.");assert(!atomic_read(&done));
+    EnterCriticalSection(&s.lock);s.stop=true;LeaveCriticalSection(&s.lock);
+    assert(!pthread_join(worker,0));
+    assert(s.success&&atomic_read(&done)&&atomic_read(&ws_sent)==2+TAIL_BLOCKS);
+    expect_segment(&s,"Última fala.");
+    Session rejected={0};rejected.auth=s.auth;auth_error=1;atomic_set(&done,0);
+    transcribe(&rejected);
+    assert(!rejected.success&&atomic_read(&done)&&strstr(rejected.error,"HTTP 401"));
+    puts("Passed shortcut/JSON, automatic language, Live VAD, multiple commits, stop flush and failed authentication.");
 }

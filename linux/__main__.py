@@ -26,22 +26,26 @@ def load_settings():
         data = json.loads(CONFIG.read_text(encoding="utf-8"))
         key = data.get("api_key")
         shortcut = data.get("shortcut")
-        return (key if valid_key(key) else "", data.get("second_pass") is True,
-                shortcut if isinstance(shortcut, str) else DEFAULT_SHORTCUT)
+        return (key if valid_key(key) else "", shortcut if isinstance(shortcut, str) else DEFAULT_SHORTCUT)
     except (OSError, ValueError, AttributeError):
-        return "", False, DEFAULT_SHORTCUT
+        return "", DEFAULT_SHORTCUT
 
 
-def save_settings(key, second_pass, shortcut):
+def save_settings(key, shortcut):
     CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     output = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG.parent, delete=False)
     temp = Path(output.name)  # NamedTemporaryFile is created with permissions 0600.
     try:
         with output:
-            json.dump({"api_key": key, "second_pass": second_pass, "shortcut": shortcut}, output)
+            json.dump({"api_key": key, "shortcut": shortcut}, output)
         temp.replace(CONFIG)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def join_text(before, after):
+    space = " " if before and after and after[0] not in ".,!?;:" else ""
+    return before + space + after
 
 
 class App:
@@ -49,13 +53,12 @@ class App:
         self.root = root
         root.title(TITLE)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.session = self.overlay = self.overlay_preview = self.target = self.keyboard = None
-        self.finishing = False
-        self.last = ""
-        self.api_key, self.saved_second_pass, shortcut = load_settings()
+        self.session = self.overlay = self.target = self.keyboard = None
+        self.finishing = self.pending_copied = False
+        self.last = self.pending = ""
+        self.api_key, shortcut = load_settings()
         self.wayland = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
         self.shortcut = tk.StringVar(value=shortcut)
-        self.second_pass = tk.BooleanVar(value=self.saved_second_pass)
         self.status = tk.StringVar(value="Save your ElevenLabs API key to start." if not self.api_key else "Ready.")
 
         shortcut_hint = "Wayland: use the buttons and paste manually."
@@ -65,7 +68,7 @@ class App:
             try:
                 self.keyboard = Keyboard()
                 if self.keyboard.bind_start(self.keyboard.parse(shortcut)):
-                    shortcut_hint = "X11: use the global shortcut; Escape finishes and pastes."
+                    shortcut_hint = "X11: the shortcut starts live dictation. Pause to paste; Escape stops."
                 else:
                     shortcut_hint = "Shortcut unavailable. Choose a different shortcut or use the buttons."
             except (OSError, ValueError, error.DisplayError):
@@ -76,9 +79,7 @@ class App:
         ttk.Label(panel, text="ElevenLabs API key" + (" (saved)" if self.api_key else "")).pack(anchor="w")
         self.key_entry = ttk.Entry(panel, width=52, show="*")
         self.key_entry.pack(fill="x", pady=(4, 10))
-        self.mode = ttk.Checkbutton(panel, text="Live preview + Scribe v3 second pass", variable=self.second_pass)
-        self.mode.pack(anchor="w")
-        ttk.Label(panel, text="Start shortcut").pack(anchor="w", pady=(10, 0))
+        ttk.Label(panel, text="Start shortcut").pack(anchor="w", pady=(4, 0))
         self.short_entry = ttk.Entry(panel, textvariable=self.shortcut)
         self.short_entry.pack(fill="x", pady=4)
         if self.wayland or not self.keyboard:
@@ -89,13 +90,11 @@ class App:
         self.save_button.pack(anchor="w", pady=8)
         buttons = ttk.Frame(panel)
         buttons.pack(anchor="w", pady=8)
-        self.record_button = ttk.Button(buttons, text="Start recording", command=self.toggle)
+        self.record_button = ttk.Button(buttons, text="Start listening", command=self.toggle)
         self.record_button.pack(side="left")
         ttk.Button(buttons, text="Copy last transcript", command=self.copy_last).pack(side="left", padx=8)
         ttk.Label(panel, textvariable=self.status, wraplength=430).pack(anchor="w")
-        self.preview = tk.Text(panel, width=52, height=5, wrap="word", state="disabled")
-        self.preview.pack(fill="both", expand=True, pady=(8, 0))
-        root.bind("<Escape>", lambda _: self.finish(False))
+        root.bind("<Escape>", lambda _: self.finish())
         root.after(40, self.poll)
 
     def save(self):
@@ -109,7 +108,7 @@ class App:
             if self.keyboard and not self.keyboard.bind_start(self.keyboard.parse(shortcut)):
                 self.status.set("That shortcut is already in use. Choose another.")
                 return
-            save_settings(key, self.second_pass.get(), shortcut)
+            save_settings(key, shortcut)
         except (OSError, ValueError) as exc:
             if self.keyboard and self.keyboard.start != old:
                 if old:
@@ -120,15 +119,14 @@ class App:
             self.status.set(str(exc) if isinstance(exc, ValueError) else "Could not save settings.")
             return
         self.api_key = key
-        self.saved_second_pass = self.second_pass.get()
         self.key_entry.delete(0, "end")
         if self.keyboard:
-            self.hint.configure(text="X11: use the global shortcut; Escape finishes and pastes.")
+            self.hint.configure(text="X11: the shortcut starts live dictation. Pause to paste; Escape stops.")
         self.status.set("Settings saved.")
 
     def toggle(self):
         if self.session:
-            self.finish(False)
+            self.finish()
         else:
             self.begin(False)
 
@@ -139,57 +137,53 @@ class App:
             self.root.deiconify()
             self.status.set("Save your ElevenLabs API key to start.")
             return
+        target = self.keyboard.focus() if global_start else None
         if global_start and not self.keyboard.bind_escape():
             self.root.deiconify()
-            self.status.set("Escape is unavailable. Use Start recording and Finish in this window.")
+            self.status.set("Escape is unavailable. Use Start listening and Stop in this window.")
             return
         try:
-            self.session = Session(self.api_key, self.saved_second_pass)
+            self.session = Session(self.api_key)
         except OSError:
             if global_start:
                 self.keyboard.release_escape()
             self.root.deiconify()
             self.status.set("Could not start the microphone. Check that parec is installed.")
             return
-        self.show_preview("")
-        self.status.set("Listening… Press Escape to finish." if global_start else "Listening… Press Finish to copy the transcript.")
-        self.record_button.configure(text="Finish recording")
+        self.target = target
+        self.last = self.pending = ""
+        self.pending_copied = False
+        self.status.set("Listening… Pause to paste; Escape stops." if self.target else
+                        "Listening… Pauses copy the transcript. Press Stop to end.")
+        self.record_button.configure(text="Stop listening")
         self.settings_enabled(False)
-        if global_start:
-            self.overlay = tk.Toplevel(self.root)
-            self.overlay.overrideredirect(True)
-            self.overlay.attributes("-topmost", True)
-            width = 460
-            x = max(0, (self.root.winfo_screenwidth() - width) // 2)
-            y = max(0, self.root.winfo_screenheight() - 185)
-            self.overlay.geometry(f"{width}x120+{x}+{y}")
-            ttk.Label(self.overlay, textvariable=self.status, wraplength=440, padding=(10, 8)).pack(anchor="w")
-            self.overlay_preview = tk.Text(self.overlay, wrap="word", state="disabled", takefocus=False)
-            self.overlay_preview.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.overlay = tk.Toplevel(self.root)
+        self.overlay.overrideredirect(True)
+        self.overlay.attributes("-topmost", True)
+        self.overlay.geometry(f"36x36+{max(0, self.root.winfo_screenwidth() - 64)}+"
+                              f"{max(0, self.root.winfo_screenheight() - 106)}")
+        tk.Label(self.overlay, text="●", font=("TkDefaultFont", 17), fg="#ff625e", bg="#262626",
+                 takefocus=False).pack(fill="both", expand=True)
 
-    def show_preview(self, text):
-        for widget in (self.preview, self.overlay_preview):
-            if widget:
-                widget.configure(state="normal")
-                widget.delete("1.0", "end")
-                widget.insert("1.0", text[-1400:])
-                widget.see("end-1c")
-                widget.configure(state="disabled")
+    def hide_overlay(self):
+        if self.overlay:
+            self.overlay.destroy()
+            self.overlay = None
 
     def settings_enabled(self, enabled):
-        for widget in (self.key_entry, self.mode, self.save_button):
+        for widget in (self.key_entry, self.save_button):
             widget.state(["!disabled" if enabled else "disabled"])
         if self.keyboard:
             self.short_entry.state(["!disabled" if enabled else "disabled"])
 
-    def finish(self, global_finish):
+    def finish(self):
         if not self.session or self.finishing:
             return
-        self.target = self.keyboard.focus() if global_finish else None
-        if self.keyboard:
-            self.keyboard.release_escape()
         self.finishing = True
         self.session.stop()
+        if self.keyboard:
+            self.keyboard.release_escape()
+        self.hide_overlay()
         self.record_button.state(["disabled"])
         self.status.set("Finishing transcription…")
 
@@ -209,31 +203,40 @@ class App:
         self.status.set("Transcript copied." if self.last and self.copy(self.last) else
                         "Could not copy the last transcript." if self.last else "No transcript available yet.")
 
-    def complete(self, text, ok, note):
+    def deliver(self, text):
+        combined = join_text(self.last, text)
+        chunk = combined[len(self.last):]
+        self.last = combined
+        if self.target and self.keyboard.focus() == self.target and self.copy(chunk):
+            if self.keyboard.paste(self.target):
+                return
+        # Don't resume automatic pasting mid-session after losing a segment or target.
+        self.target = None
+        self.pending = join_text(self.pending, text)
+        self.pending_copied = self.copy(self.pending)
+        if not self.finishing:
+            self.status.set("Listening… Text copied, not pasted." if self.pending_copied else
+                            "Listening… Clipboard unavailable. Use Copy last transcript to retry.")
+
+    def complete(self, note):
         if self.keyboard:
             self.keyboard.release_escape()
-        if self.overlay:
-            self.overlay.destroy()
-            self.overlay = self.overlay_preview = None
-        self.show_preview(text)
-        copied = False
-        if text:
-            self.last = text
-            copied = self.copy(text)
-            if copied:
-                pasted = bool(ok and self.target and self.keyboard.paste(self.target))
-                status = "Transcript pasted." if pasted else "Transcript copied. Paste into the intended field."
-            else:
-                status = "Clipboard unavailable. Use Copy last transcript to retry."
-        else:
-            status = "No speech recognized." if not note else ""
-        self.status.set(" ".join(filter(None, (note, status))))
-        if not ok or (text and not copied):
+        self.hide_overlay()
+        if note:
+            self.status.set(note)
             self.root.deiconify()
+        elif not self.last:
+            self.status.set("Stopped. No speech recognized.")
+        elif not self.pending:
+            self.status.set("Stopped. Transcript pasted.")
+        elif self.pending_copied:
+            self.status.set("Stopped. Unpasted text is on the clipboard.")
+        else:
+            self.status.set("Stopped. Clipboard unavailable. Use Copy last transcript to retry.")
         self.session = self.target = None
         self.finishing = False
         self.settings_enabled(True)
-        self.record_button.configure(text="Start recording")
+        self.record_button.configure(text="Start listening")
         self.record_button.state(["!disabled"])
 
     def poll(self):
@@ -242,23 +245,28 @@ class App:
                 if action == "start":
                     self.begin(True)
                 else:
-                    self.finish(True)
+                    self.finish()
+        text = ""
         while self.session:
             try:
                 event, data = self.session.events.get_nowait()
             except queue.Empty:
                 break
-            if event == "done":
-                self.complete(*data)
-            elif event == "preview":
-                self.show_preview(data)
-            elif event == "status" and not self.finishing:
-                self.status.set(data)
+            if event == "segment":
+                text = join_text(text, data)
+            elif event == "done":
+                if text:
+                    self.deliver(text)
+                    text = ""
+                self.complete(data)
+        # Coalesce queued results so they don't overwrite each other's clipboard.
+        if text:
+            self.deliver(text)
         self.root.after(40, self.poll)
 
     def close(self):
         if self.session:
-            if not messagebox.askyesno(TITLE, "Quit and discard the current dictation?", parent=self.root):
+            if not messagebox.askyesno(TITLE, "Quit and discard pending dictation?", parent=self.root):
                 return
             self.session.stop()
         if self.keyboard:

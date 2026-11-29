@@ -1,4 +1,4 @@
-// UTF-8 buffers and JSON string extraction used by both speech endpoints.
+// UTF-8 buffers and JSON string extraction for the live speech protocol.
 typedef struct { char *data; size_t n,cap; } Buf;
 static bool add(Buf *b,const void *p,size_t n){
     if(n>0x70000000 || b->n>0x70000000-n)return false;

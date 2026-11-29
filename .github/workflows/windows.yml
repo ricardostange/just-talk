@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Exercise live and second-pass dictation with simulated endpoints
+      - name: Exercise continuous live dictation with a simulated endpoint
         run: |
           gcc -std=c11 -D_GNU_SOURCE -fshort-wchar -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread tests/protocol.c -o /tmp/just-talk-check
           /tmp/just-talk-check
