@@ -3,7 +3,7 @@
 import itertools
 import re
 
-from Xlib import X, XK, display, error
+from Xlib import X, XK, Xatom, display, error
 from Xlib.ext import xtest
 
 MODS = {"ctrl": X.ControlMask, "alt": X.Mod1Mask, "shift": X.ShiftMask,
@@ -90,6 +90,29 @@ class Keyboard:
         window = self.display.get_input_focus().focus
         wid = getattr(window, "id", None)
         return wid if wid != self.root.id else None
+
+    def active_monitor(self):
+        try:
+            monitors = self.root.xrandr_get_monitors().monitors
+        except (AttributeError, error.XError):
+            return None
+        try:
+            active = self.root.get_full_property(self.display.intern_atom("_NET_ACTIVE_WINDOW"), Xatom.WINDOW)
+            window = (self.display.create_resource_object("window", int(active.value[0]))
+                      if active and len(active.value) and active.value[0] else self.display.get_input_focus().focus)
+            geometry = window.get_geometry()
+            center = self.root.translate_coords(window, geometry.width // 2, geometry.height // 2)
+            points = [(center.x, center.y)]
+        except (AttributeError, error.XError):
+            points = []
+        pointer = self.root.query_pointer()
+        points.append((pointer.root_x, pointer.root_y))
+        for x, y in points:
+            for monitor in monitors:
+                width, height = monitor.width_in_pixels, monitor.height_in_pixels
+                if monitor.x <= x < monitor.x + width and monitor.y <= y < monitor.y + height:
+                    return monitor.x, monitor.y, width, height
+        return None
 
     def paste(self, target):
         if not target or self.focus() != target or not self.display.has_extension("XTEST"):

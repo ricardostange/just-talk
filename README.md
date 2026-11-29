@@ -1,6 +1,6 @@
 # Just Talk
 
-Continuous dictation using ElevenLabs Scribe v3 Live for Windows and Linux. On Windows and Linux/X11, focus a text field and press the global shortcut. A small indicator shows that the mic is on. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. Press Escape to stop the mic and finalize any remaining phrase.
+Continuous dictation using ElevenLabs Scribe v3 Live for Windows and Linux. On Windows and Linux/X11, focus a text field and press the global shortcut. A **Recording** indicator appears near the top of the active monitor. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 10 seconds without recognized speech it stops sending audio automatically. Press Escape to stop sooner and finalize any remaining phrase.
 
 ## Install on Windows
 
@@ -27,7 +27,7 @@ To uninstall, remove `~/.local/bin/just-talk` and `just-talk.desktop` from `${XD
 
 Open Just Talk, enter your ElevenLabs API key, and choose **Save settings**. Windows uses Credential Manager. Linux stores the key in the settings file mentioned above, readable and writable only by the current user (mode `0600`), not encrypted. Keep the app running to use dictation.
 
-**Start shortcut** accepts combinations such as `Ctrl+Shift+Space`. The default is `Ctrl+Alt+F8` on Windows and `Ctrl+Shift+F8` on Linux/X11. Just Talk streams microphone audio to Scribe v3 Live while listening, uses automatic language detection, and does not run a second transcription pass.
+**Start shortcut** accepts combinations such as `Ctrl+Shift+Space`. The default is `Ctrl+Alt+F8` on Windows and `Ctrl+Shift+F8` on Linux/X11. Just Talk streams microphone audio to Scribe v3 Live while listening, uses automatic language detection, and enables `no_verbatim` to reduce hesitations and false starts. It does not run a second transcription pass.
 
 The app pastes text, but never presses Enter to send it. If the original window is not focused when a phrase is ready, the app copies the unpasted text instead and stops pasting for that session. **Copy last transcript** retrieves the entire transcript. Dictation requires internet access and an ElevenLabs key with speech-to-text access.
 

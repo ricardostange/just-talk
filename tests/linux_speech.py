@@ -4,7 +4,7 @@ import json
 import queue
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import speech
@@ -16,7 +16,10 @@ def fake_session():
     session.events = queue.SimpleQueue()
     session.changed = threading.Condition()
     session.key = "fake-key"
-    session.finished = False
+    session.finished = session.idle_stopped = False
+    session.stopping = threading.Event()
+    session.last_speech = 0
+    session.mic = Mock()
     session.mic_error = ""
     return session
 
@@ -87,12 +90,43 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(query["model_id"], ["scribe_v3_live"])
         self.assertEqual(query["commit_strategy"], ["vad"])
         self.assertEqual(query["vad_silence_threshold_secs"], ["1.5"])
+        self.assertEqual(query["no_verbatim"], ["true"])
         self.assertNotIn("language_code", query)
         self.assertEqual(len(socket.messages), 2 + speech.TAIL_BLOCKS)
         for i, msg in enumerate(socket.messages):
             self.assertEqual(base64.b64decode(msg["audio_base_64"]), pcm if i < 2 else bytes(speech.BLOCK))
             self.assertEqual(msg["sample_rate"], 16000)
             self.assertFalse(msg.get("commit"))
+
+    def test_keepalive_updates_do_not_reset_idle_timer(self):
+        session, socket = fake_session(), FakeSocket()
+        for text in ("", "Palavra", "Palavra", "   ", "Palavra", "Palavra nova", "Palavra nova"):
+            socket.transcript("partial_transcript", text)
+        socket.incoming.put("")
+        with patch.object(speech.time, "monotonic", side_effect=[1, 3]) as clock:
+            speech.Live(session).receive(socket)
+        self.assertEqual(clock.call_count, 2)
+        self.assertEqual(session.last_speech, 3)
+        with patch.object(speech.time, "monotonic", return_value=3 + speech.IDLE_SECONDS):
+            self.assertTrue(session.idle())
+
+    def test_idle_stop_does_not_send_tail_or_backlog(self):
+        session, socket = fake_session(), FakeSocket()
+        with patch.object(speech.websocket, "create_connection", return_value=socket):
+            worker = threading.Thread(target=session.run, daemon=True)
+            worker.start()
+            with session.changed:
+                session.audio.append(bytes(speech.BLOCK))
+                session.changed.notify_all()
+            try:
+                self.assertEqual(session.events.get(timeout=2), ("segment", "Olá, mundo!"))
+            finally:
+                session.stop(idle=True)
+                worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(session.idle_stopped)
+        self.assertEqual(len(socket.messages), 1)
+        self.assertEqual(session.events.get_nowait(), ("done", ""))
 
     def test_live_error_stops_capture_without_a_second_request(self):
         session, socket = fake_session(), FakeSocket()

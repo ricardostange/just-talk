@@ -6,6 +6,7 @@ import json
 import queue
 import subprocess
 import threading
+import time
 
 import websocket
 
@@ -14,9 +15,10 @@ BLOCK = 3200  # 100 ms of mono 16-bit PCM.
 MAX_QUEUED_BLOCKS = 300
 TAIL_BLOCKS = 20  # At stop, give the 1.5 s server VAD enough silence to commit.
 TAIL_WAIT = 2.5
+IDLE_SECONDS = 10
 LIVE_URL = ("wss://api.elevenlabs.io/v1/speech-to-text/realtime"
             "?model_id=scribe_v3_live&audio_format=pcm_16000&commit_strategy=vad"
-            "&vad_silence_threshold_secs=1.5&keepalive_interval_ms=4000")
+            "&vad_silence_threshold_secs=1.5&keepalive_interval_ms=4000&no_verbatim=true")
 
 
 def audio_message(pcm):
@@ -31,7 +33,8 @@ class Session:
         self.changed = threading.Condition()
         self.audio = deque()
         self.stopping = threading.Event()
-        self.finished = False
+        self.finished = self.idle_stopped = False
+        self.last_speech = time.monotonic()
         self.mic_error = ""
         self.mic = subprocess.Popen(["parec", "--raw", "--format=s16le", "--rate=16000",
                                      "--channels=1", "--latency-msec=100"],
@@ -39,8 +42,16 @@ class Session:
         threading.Thread(target=self.capture, daemon=True).start()
         threading.Thread(target=self.run, daemon=True).start()
 
-    def stop(self):
+    def idle(self):
+        return time.monotonic() - self.last_speech >= IDLE_SECONDS
+
+    def stop(self, *, idle=False):
         self.stopping.set()
+        if idle:
+            with self.changed:
+                self.idle_stopped = True
+                self.audio.clear()
+                self.changed.notify_all()
         self.mic.terminate()
 
     def capture(self):
@@ -52,6 +63,8 @@ class Session:
                     if not chunk:
                         continue
                     with self.changed:
+                        if self.idle_stopped:
+                            break
                         if len(self.audio) >= MAX_QUEUED_BLOCKS:
                             error = "Microphone or network buffer overrun."
                             break
@@ -88,6 +101,7 @@ class Live:
 
     def receive(self, ws):
         session = self.session
+        last_partial = ""
         try:
             while not self.closing.is_set():
                 try:
@@ -100,10 +114,17 @@ class Live:
                     raise ValueError("Unexpectedly large transcription response")
                 msg = json.loads(raw)
                 kind = msg.get("message_type")
-                if kind == "committed_transcript":
-                    if text := msg["text"].strip():
+                if kind in ("committed_transcript", "partial_transcript"):
+                    text = msg["text"].strip()
+                    if text and kind == "committed_transcript":
+                        last_partial = ""
+                        session.last_speech = time.monotonic()
                         session.events.put(("segment", text))
-                elif kind not in ("session_started", "warning", "partial_transcript"):
+                    elif text and text != last_partial:
+                        # The server's keepalive can repeat the previous partial.
+                        last_partial = text
+                        session.last_speech = time.monotonic()
+                elif kind not in ("session_started", "warning"):
                     self.error = "ElevenLabs stopped the live session. Check your key, quota and account access."
                     break
         except (websocket.WebSocketException, OSError, ValueError, KeyError, AttributeError):
@@ -119,7 +140,10 @@ class Live:
         streamed = False
         while True:
             with session.changed:
-                session.changed.wait_for(lambda: session.audio or session.finished or self.reader_done.is_set())
+                session.changed.wait_for(lambda: session.audio or session.finished or session.idle_stopped
+                                         or self.reader_done.is_set())
+                if session.idle_stopped:
+                    return True  # No padding or backlog after the inactivity cutoff.
                 if self.reader_done.is_set() or session.mic_error:
                     return False
                 chunk = session.audio.popleft() if session.audio else b""

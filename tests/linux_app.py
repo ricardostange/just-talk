@@ -18,10 +18,14 @@ class FakeSession:
     def __init__(self, key):
         assert key == "test-key"
         self.events = queue.SimpleQueue()
-        self.stopped = False
+        self.stopped = self.expired = self.auto_stopped = False
 
-    def stop(self):
+    def idle(self):
+        return self.expired
+
+    def stop(self, *, idle=False):
         self.stopped = True
+        self.auto_stopped = idle
 
 
 class ContinuousDictationTest(unittest.TestCase):
@@ -59,6 +63,8 @@ class ContinuousDictationTest(unittest.TestCase):
         session = app.session
         self.assertIsNotNone(app.overlay)
         self.assertEqual(len(app.overlay.winfo_children()), 1)
+        self.assertIn("Recording", app.overlay.winfo_children()[0].cget("text"))
+        self.assertTrue(app.overlay.winfo_ismapped())
         session.events.put(("segment", "Primeira frase."))
         until(lambda: field.get() == "Primeira frase.")
         session.events.put(("segment", "Segunda frase."))
@@ -78,6 +84,18 @@ class ContinuousDictationTest(unittest.TestCase):
         until(lambda: app.session is None)
         self.assertEqual(root.clipboard_get(), "Não colar em outra janela. Última fala.")
         self.assertEqual(field.get(), "Primeira frase. Segunda frase.")
+        self.assertFalse(session.auto_stopped)
+
+        with patch.object(module, "Session", FakeSession):
+            tap("Control_L", "Shift_L", "F8")
+            until(lambda: app.session is not None)
+        idle_session = app.session
+        idle_session.expired = True
+        until(lambda: idle_session.auto_stopped)
+        self.assertIsNone(app.overlay)
+        idle_session.events.put(("done", ""))
+        until(lambda: app.session is None)
+        self.assertIn("10 seconds of inactivity", app.status.get())
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import tempfile
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from speech import Session
+from speech import IDLE_SECONDS, Session
 
 TITLE = "Just Talk"
 DEFAULT_SHORTCUT = "Ctrl+Shift+F8"
@@ -54,7 +54,7 @@ class App:
         root.title(TITLE)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.session = self.overlay = self.target = self.keyboard = None
-        self.finishing = self.pending_copied = False
+        self.finishing = self.idle_stop = self.pending_copied = False
         self.last = self.pending = ""
         self.api_key, shortcut = load_settings()
         self.wayland = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
@@ -152,18 +152,28 @@ class App:
             return
         self.target = target
         self.last = self.pending = ""
-        self.pending_copied = False
+        self.pending_copied = self.idle_stop = False
         self.status.set("Listening… Pause to paste; Escape stops." if self.target else
                         "Listening… Pauses copy the transcript. Press Stop to end.")
         self.record_button.configure(text="Stop listening")
         self.settings_enabled(False)
+        self.show_overlay()
+
+    def show_overlay(self):
+        bounds = self.keyboard.active_monitor() if self.keyboard else None
+        left, top, width, _ = bounds or (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.overlay = tk.Toplevel(self.root)
+        self.overlay.withdraw()
+        self.overlay.title("Just Talk — Recording")
         self.overlay.overrideredirect(True)
         self.overlay.attributes("-topmost", True)
-        self.overlay.geometry(f"36x36+{max(0, self.root.winfo_screenwidth() - 64)}+"
-                              f"{max(0, self.root.winfo_screenheight() - 106)}")
-        tk.Label(self.overlay, text="●", font=("TkDefaultFont", 17), fg="#ff625e", bg="#262626",
-                 takefocus=False).pack(fill="both", expand=True)
+        tk.Label(self.overlay, text="●  Recording", font=("TkDefaultFont", 11, "bold"), fg="white",
+                 bg="#922323", padx=14, pady=6, takefocus=False).pack(fill="both", expand=True)
+        self.overlay.update_idletasks()
+        x = left + max(0, (width - self.overlay.winfo_reqwidth()) // 2)
+        self.overlay.geometry(f"+{x}+{top + 56}")
+        self.overlay.deiconify()
+        self.overlay.lift()
 
     def hide_overlay(self):
         if self.overlay:
@@ -176,16 +186,18 @@ class App:
         if self.keyboard:
             self.short_entry.state(["!disabled" if enabled else "disabled"])
 
-    def finish(self):
+    def finish(self, *, idle=False):
         if not self.session or self.finishing:
             return
         self.finishing = True
-        self.session.stop()
+        self.idle_stop = idle
+        self.session.stop(idle=idle)
         if self.keyboard:
             self.keyboard.release_escape()
         self.hide_overlay()
         self.record_button.state(["disabled"])
-        self.status.set("Finishing transcription…")
+        if not idle:
+            self.status.set("Finishing transcription…")
 
     def copy(self, text):
         try:
@@ -222,17 +234,18 @@ class App:
         if self.keyboard:
             self.keyboard.release_escape()
         self.hide_overlay()
-        if note:
+        reason = f"Stopped after {IDLE_SECONDS} seconds of inactivity." if self.idle_stop else "Stopped."
+        if note and not self.idle_stop:
             self.status.set(note)
             self.root.deiconify()
         elif not self.last:
-            self.status.set("Stopped. No speech recognized.")
+            self.status.set(f"{reason} No speech recognized.")
         elif not self.pending:
-            self.status.set("Stopped. Transcript pasted.")
+            self.status.set(f"{reason} Transcript pasted.")
         elif self.pending_copied:
-            self.status.set("Stopped. Unpasted text is on the clipboard.")
+            self.status.set(f"{reason} Unpasted text is on the clipboard.")
         else:
-            self.status.set("Stopped. Clipboard unavailable. Use Copy last transcript to retry.")
+            self.status.set(f"{reason} Clipboard unavailable. Use Copy last transcript to retry.")
         self.session = self.target = None
         self.finishing = False
         self.settings_enabled(True)
@@ -259,6 +272,8 @@ class App:
                     self.deliver(text)
                     text = ""
                 self.complete(data)
+        if self.session and not self.finishing and self.session.idle():
+            self.finish(idle=True)
         # Coalesce queued results so they don't overwrite each other's clipboard.
         if text:
             self.deliver(text)

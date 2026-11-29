@@ -17,6 +17,7 @@ static int w_equal(S a,S b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static bool contains16(S a,S b){size_t n=w16len(b);for(;*a;a++)if(!memcmp(a,b,n*2))return true;return false;}
 static int read_count,auth_error;
 static volatile int closing,ws_sent,done;
+static uint64_t clock_ms;
 static pthread_t reader;
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static D(*receivefn)(H);
@@ -24,6 +25,7 @@ static void *pump(void *arg){receivefn(arg);return NULL;}
 H CreateThread(H a,size_t b,D(*fn)(H),H arg,D d,D*e){receivefn=fn;assert(!pthread_create(&reader,0,pump,arg));return (H)7;}
 D WaitForSingleObject(H h,D ms){pthread_join(reader,0);return 0;}
 void Sleep(D d){usleep(d*100);}
+uint64_t GetTickCount64(void){return __atomic_load_n(&clock_ms,__ATOMIC_RELAXED);}
 B CloseHandle(H h){return true;}
 void EnterCriticalSection(LOCK *l){assert(!pthread_mutex_lock(&mutex));}
 void LeaveCriticalSection(LOCK *l){assert(!pthread_mutex_unlock(&mutex));}
@@ -34,6 +36,7 @@ H WinHttpOpenRequest(H h,S verb,S path,S a,S b,S*c,D flags){
     assert(flags==0x800000&&w_equal(verb,L"GET"));
     assert(contains16(path,L"model_id=scribe_v3_live")&&contains16(path,L"commit_strategy=vad"));
     assert(contains16(path,L"vad_silence_threshold_secs=1.5")&&!contains16(path,L"language_code"));
+    assert(contains16(path,L"no_verbatim=true"));
     return (H)3;
 }
 B WinHttpSetOption(H h,D opt,void*p,D n){return true;}
@@ -96,8 +99,14 @@ int main(void){
     assert(!pthread_join(worker,0));
     assert(s.success&&atomic_read(&done)&&atomic_read(&ws_sent)==2+TAIL_BLOCKS);
     expect_segment(&s,"Última fala.");
+    Session idle={0};idle.last_speech=1;
+    __atomic_store_n(&clock_ms,IDLE_MS,__ATOMIC_RELAXED);assert(!inactive(&idle));
+    __atomic_store_n(&clock_ms,IDLE_MS+1,__ATOMIC_RELAXED);assert(inactive(&idle));
+    idle.idle_stop=true;add_audio(&idle,pcm,BLOCK);
+    int sent=atomic_read(&ws_sent);assert(push_live(&idle)&&atomic_read(&ws_sent)==sent);
+    free(idle.head);
     Session rejected={0};rejected.auth=s.auth;auth_error=1;atomic_set(&done,0);
     transcribe(&rejected);
     assert(!rejected.success&&atomic_read(&done)&&strstr(rejected.error,"HTTP 401"));
-    puts("Passed shortcut/JSON, automatic language, Live VAD, multiple commits, stop flush and failed authentication.");
+    puts("Passed shortcut/JSON, automatic language, no-verbatim, Live VAD, multiple commits, stop flush, idle cutoff and failed authentication.");
 }

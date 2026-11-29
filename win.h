@@ -50,6 +50,7 @@ extern int strcmp(const char*,const char*),_wcsicmp(S,S),memcmp(const void*,cons
 extern W *wcscpy(W*,S),*wcscat(W*,S);
 extern int _snprintf(char*,size_t,const char*,...);
 extern D GetLastError(void),GetCurrentProcessId(void);
+extern uint64_t GetTickCount64(void);
 extern H GetModuleHandleW(S),GetCommandLineW(void);
 extern void ExitProcess(D),Sleep(D);
 extern int MultiByteToWideChar(D,D,const char*,int,W*,int),WideCharToMultiByte(D,D,S,int,char*,int,const char*,B*);

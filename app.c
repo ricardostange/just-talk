@@ -7,6 +7,7 @@
 #define NBUF 12
 #define TAIL_BLOCKS 20  // 2 seconds for the 1.5 s server VAD.
 #define TAIL_WAIT_MS 2500
+#define IDLE_MS 10000
 #define CREDNAME L"ElevenLabs Live Dictation"
 static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay;
 static Shortcut shortcut={0x77,3};static int hotid=101;static bool registered;
@@ -67,15 +68,17 @@ static void savesettings(void){
 static void show_overlay(void){
     MONITOR m={.cbSize=sizeof m};m.rcWork=(RECT){0,0,1000,700};
     GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(),2),&m);
-    overlay=CreateWindowExW(0x08000000|0x80|0x8|0x80000|0x20,L"STATIC",L"Just Talk listening",
-        0x80800203,m.rcWork.right-56,m.rcWork.bottom-56,36,36,0,0,instance,0);
-    if(overlay){SendMessageW(overlay,0x170,(UP)LoadIconW(instance,(S)1),0);
-        SetLayeredWindowAttributes(overlay,0,248,2);ShowWindow(overlay,4);}
+    int x=m.rcWork.left+(m.rcWork.right-m.rcWork.left-140)/2;
+    overlay=CreateWindowExW(0x08000000|0x80|0x8|0x80000|0x20,L"STATIC",L"●  Recording",
+        0x80800201,x,m.rcWork.top+40,140,36,0,0,instance,0);
+    if(overlay){SendMessageW(overlay,0x30,(UP)font,0);
+        SetLayeredWindowAttributes(overlay,0,255,2);ShowWindow(overlay,4);}
 }
 static void hide_overlay(void){if(overlay){DestroyWindow(overlay);overlay=0;}}
 typedef struct Block {struct Block *next;D len;char data[BLOCK];} Block;
 typedef struct {
-    LOCK lock;Block*head,*tail;unsigned queued;bool stop,overrun;
+    LOCK lock;Block*head,*tail;unsigned queued;bool stop,overrun,idle_stop;
+    uint64_t last_speech;
     Buf pending,all,unpasted;W *auth;H socket;
     volatile int reader_end;char error[160];char recv_error[120];
     FOCUS target;MICROPHONE wave;WAVEHDR hdr[NBUF];char samples[NBUF][BLOCK];int prepared,next;
@@ -85,6 +88,12 @@ static Session*active;
 static int atomic_read(volatile int*v){return __atomic_load_n(v,__ATOMIC_ACQUIRE);}
 static void atomic_set(volatile int*v,int n){__atomic_store_n(v,n,__ATOMIC_RELEASE);}
 static void seterr(Session*s,const char*msg){_snprintf(s->error,sizeof s->error-1,"%s",msg);}
+static bool inactive(Session*s){
+    EnterCriticalSection(&s->lock);
+    bool expired=GetTickCount64()-s->last_speech>=IDLE_MS;
+    LeaveCriticalSection(&s->lock);
+    return expired;
+}
 static void add_audio(Session*s,char*data,D n){
     n &= ~(D)1;
     if(!n)return;Block*b=malloc(sizeof *b);EnterCriticalSection(&s->lock);
@@ -119,27 +128,33 @@ static Buf take_segments(Session*s){
     return text;
 }
 static D receive_thread(H arg){
-    Session*s=arg;char chunk[8192];Buf msg={0},kind={0},text={0};
+    Session*s=arg;char chunk[8192];Buf msg={0},kind={0},text={0},partial={0};
     for(;;){D n=0;FRAME_TYPE type=0;D err=WinHttpWebSocketReceive(s->socket,chunk,sizeof chunk,&n,&type);
         if(err||type==4)break;
         if(msg.n+n>4000000||!add(&msg,chunk,n))break;
         if(type!=2)continue; // UTF8_MESSAGE vs UTF8_FRAGMENT
         if(!field(msg.data,"message_type",&kind))break;
         const char*k=kind.data?kind.data:"";
-        if(!strcmp(k,"committed_transcript")){
+        bool committed=!strcmp(k,"committed_transcript");
+        if(committed||!strcmp(k,"partial_transcript")){
             if(!field(msg.data,"text",&text))break;
             while(text.n&&(unsigned char)text.data[text.n-1]<=32)text.data[--text.n]=0;
-            if(text.n){
+            const char*words=text.n?ws(text.data):"";
+            // Ignore keepalives that are empty or repeat the last partial.
+            if(*words&&(committed||!partial.n||strcmp(words,partial.data))){
+                clear(&partial);
+                if(!committed&&!cat(&partial,words))break;
                 EnterCriticalSection(&s->lock);
-                bool ok=append_segment(&s->pending,ws(text.data));
+                s->last_speech=GetTickCount64();
+                bool ok=!committed||append_segment(&s->pending,words);
                 LeaveCriticalSection(&s->lock);
                 if(!ok)break;
             }
-        }else if(strcmp(k,"session_started")&&strcmp(k,"warning")&&strcmp(k,"partial_transcript")){
+        }else if(strcmp(k,"session_started")&&strcmp(k,"warning")){
             _snprintf(s->recv_error,sizeof s->recv_error-1,"ElevenLabs: %.85s",k);break;}
         clear(&msg);
     }
-    drop(&msg);drop(&kind);drop(&text);atomic_set(&s->reader_end,1);return 0;
+    drop(&msg);drop(&kind);drop(&text);drop(&partial);atomic_set(&s->reader_end,1);return 0;
 }
 static D httpstatus(H req){D code=0,n=4;WinHttpQueryHeaders(req,19|0x20000000,0,&code,&n,0);return code;}
 static bool send_audio(Session*s,const void*data,D n){
@@ -152,7 +167,9 @@ static bool send_audio(Session*s,const void*data,D n){
 static bool push_live(Session*s){
     bool streamed=false;
     for(;;){
-        EnterCriticalSection(&s->lock);Block*b=s->head;bool over=s->overrun;
+        EnterCriticalSection(&s->lock);
+        if(s->idle_stop){LeaveCriticalSection(&s->lock);return true;}  // No audio after idle cutoff.
+        Block*b=s->head;bool over=s->overrun;
         if(b){s->head=b->next;if(!s->head)s->tail=0;s->queued--;}
         bool had_block=b!=NULL;bool last=s->stop&&!s->head;LeaveCriticalSection(&s->lock);
         if(over){free(b);seterr(s,"Microphone or network buffer overrun.");return false;}
@@ -172,7 +189,7 @@ static bool push_live(Session*s){
 }
 static bool run_live(Session*s,H con){
     H req=WinHttpOpenRequest(con,L"GET",L"/v1/speech-to-text/realtime?model_id=scribe_v3_live&audio_format=pcm_16000"
-        L"&commit_strategy=vad&vad_silence_threshold_secs=1.5&keepalive_interval_ms=4000",0,0,0,0x800000);
+        L"&commit_strategy=vad&vad_silence_threshold_secs=1.5&keepalive_interval_ms=4000&no_verbatim=true",0,0,0,0x800000);
     if(!req)return false;D redirects=0;WinHttpSetOption(req,88,&redirects,sizeof redirects);
     bool ok=WinHttpSetOption(req,114,0,0)&&WinHttpSendRequest(req,s->auth,0xffffffff,0,0,0,0)&&WinHttpReceiveResponse(req,0);
     D code=ok?httpstatus(req):0;
@@ -221,7 +238,7 @@ static void begin(void){
     if(!RegisterHotKey(mainwin,ESC_ID,0x4000,27)){alert(L"Escape is already reserved by another app.");return;}
     Session*s=calloc(1,sizeof *s);
     if(!s){UnregisterHotKey(mainwin,ESC_ID);alert(L"Could not allocate dictation memory.");return;}
-    InitializeCriticalSection(&s->lock);s->target=focus();
+    InitializeCriticalSection(&s->lock);s->target=focus();s->last_speech=GetTickCount64();
     s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
     bool ok=s->auth&&startmic(s);
     if(ok){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");
@@ -231,10 +248,11 @@ static void begin(void){
         alert(L"Could not start recording. Check the default microphone and Windows microphone permissions.");return;}
     CloseHandle(worker);active=s;settings_enabled(false);status(L"Listening. Pause to paste; Escape stops.");
 }
-static void end(void){
+static void end(bool idle){
     if(!active||!active->wave)return;
-    stopmic(active,true);UnregisterHotKey(mainwin,ESC_ID);hide_overlay();
-    status(L"Finishing transcription…");
+    EnterCriticalSection(&active->lock);active->idle_stop=idle;LeaveCriticalSection(&active->lock);
+    stopmic(active,!idle);UnregisterHotKey(mainwin,ESC_ID);hide_overlay();
+    status(idle?L"Stopped after 10 seconds of inactivity.":L"Finishing transcription…");
 }
 static W *recover=NULL;
 static void deliver_segments(Session*s){
@@ -260,7 +278,12 @@ static void deliver_segments(Session*s){
 static void complete(Session*s){
     UnregisterHotKey(mainwin,ESC_ID);stopmic(s,false);hide_overlay();deliver_segments(s);
     active=0;settings_enabled(true);
-    if(!s->success){W*error=wide(s->error);status(error?error:L"Transcription failed.");free(error);ShowWindow(mainwin,4);}
+    if(s->idle_stop){
+        if(s->unpasted.n)status(s->clipboard_ok?L"Stopped after inactivity. Unpasted text is on the clipboard.":
+            L"Stopped after inactivity. Clipboard busy; use Copy last transcript to retry.");
+        else status(L"Stopped after 10 seconds of inactivity.");
+    }
+    else if(!s->success){W*error=wide(s->error);status(error?error:L"Transcription failed.");free(error);ShowWindow(mainwin,4);}
     else if(!s->all.n)status(L"Stopped. No speech recognized.");
     else if(!s->unpasted.n)status(L"Stopped. Transcript pasted.");
     else if(s->clipboard_ok)status(L"Stopped. Unpasted text is on the clipboard.");
@@ -279,8 +302,13 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
             free(current);
         }
         return 0;
-    case 0x312:if((int)w==hotid)begin();else if(w==ESC_ID)end();return 0;
-    case 0x113:if(active){if(active->wave)harvest(active,true);deliver_segments(active);}return 0;
+    case 0x312:if((int)w==hotid)begin();else if(w==ESC_ID)end(false);return 0;
+    case 0x113:
+        if(active){
+            if(active->wave){if(inactive(active))end(true);else harvest(active,true);}
+            deliver_segments(active);
+        }
+        return 0;
     case EV_DONE:if((Session*)w==active)complete(active);return 0;
     case 0x10:
         if(active){if(MessageBoxW(window,L"Quit and discard pending dictation?",APP,0x24)!=6)return 0;}
