@@ -1,0 +1,54 @@
+name: Build Linux app
+on:
+  push:
+    paths:
+      - 'linux/**'
+      - 'tests/linux_*.py'
+      - 'build-linux.sh'
+      - 'install-linux.sh'
+      - '.github/workflows/linux.yml'
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'tests/linux_*.py'
+      - 'build-linux.sh'
+      - 'install-linux.sh'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runtime and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-websocket python3-xlib pulseaudio-utils xvfb xauth desktop-file-utils
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Test the speech protocol and X11 shortcuts
+        run: |
+          PYTHONPATH=linux python3 tests/linux_speech.py
+          PYTHONPATH=linux xvfb-run -a python3 tests/linux_x11.py
+      - name: Build, install, and launch
+        run: |
+          bash -n build-linux.sh
+          bash -n install-linux.sh
+          ./build-linux.sh
+          export HOME=$(mktemp -d)
+          export XDG_DATA_HOME="$HOME/.local/share"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          ./install-linux.sh --local out/just-talk-linux.pyz
+          desktop-file-validate "$XDG_DATA_HOME/applications/just-talk.desktop"
+          status=0
+          xvfb-run -a timeout 3s "$HOME/.local/bin/just-talk" || status=$?
+          test "$status" -eq 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JustTalk-Linux
+          path: out/just-talk-linux.pyz
+          if-no-files-found: error
