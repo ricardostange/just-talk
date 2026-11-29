@@ -25,7 +25,7 @@ To uninstall, remove `~/.local/bin/just-talk` and `just-talk.desktop` from `${XD
 
 ## Settings
 
-Open Just Talk, select a **Transcription model**, and choose **Save settings**. Keep the app running to use dictation. The default, **ElevenLabs Scribe v3 Live**, needs internet access and an API key with speech-to-text access. Windows uses Credential Manager. Linux stores the key in the settings file mentioned above, readable and writable only by the current user (mode `0600`), not encrypted. Switching to Whisper preserves your saved key but does not use it.
+Open Just Talk, select a **Transcription model** and, for the local model, a **Spoken language**, then choose **Save settings**. Keep the app running to use dictation. The default, **ElevenLabs Scribe v3 Live**, needs internet access and an API key with speech-to-text access. Windows uses Credential Manager. Linux stores the key in the settings file mentioned above, readable and writable only by the current user (mode `0600`), not encrypted. Switching to Whisper preserves your saved key but does not use it. **Auto detect** keeps ElevenLabs and the local model language-independent; choosing **Português** or **English** for the local model skips detection entirely.
 
 **Start shortcut** accepts combinations such as `Ctrl+Shift+Space`. The default is `Ctrl+Alt+F8` on Windows and `Ctrl+Shift+F8` on Linux/X11. Just Talk streams microphone audio to Scribe v3 Live while listening, uses automatic language detection, and enables `no_verbatim` to reduce hesitations and false starts. It does not run a second transcription pass.
 
@@ -33,7 +33,7 @@ The app pastes text, but never presses Enter to send it. If the original window 
 
 ### Whisper Small Q8 (local CPU)
 
-Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. The first phrase of each listening session also detects the language; Just Talk then reuses it, which avoids a second full encoder pass per phrase and makes later phrases roughly 40% faster. Pasting takes the 1.5-second pause **plus** local processing time. There is no inactivity cutoff in this mode: the microphone stays on until you press Escape, which finalizes the last phrase. Long phrases are cut at about 25 seconds to stay inside Whisper's 30-second window.
+Local mode works offline with automatic language detection, including Brazilian Portuguese, or with a fixed language from settings. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. On **Auto detect**, the first phrase of each listening session also detects the language; Just Talk then reuses it, which avoids a second full encoder pass per phrase and makes later phrases roughly 40% faster. Choosing **Português** or **English** skips that detection from the first phrase. Pasting takes the 1.5-second pause **plus** local processing time. There is no inactivity cutoff in this mode: the microphone stays on until you press Escape, which finalizes the last phrase. Long phrases are cut at about 25 seconds to stay inside Whisper's 30-second window.
 
 The [multilingual Small Q8 weights (`ggml-small-q8_0.bin`, 264 MB)](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin) and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) are optional separate downloads. Use whisper.cpp v1.9.2 or newer:
 

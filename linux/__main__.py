@@ -18,6 +18,7 @@ TITLE = "Just Talk"
 LIVE = "elevenlabs"
 LOCAL = "whisper-small-q8"
 ENGINES = {LIVE: "ElevenLabs Scribe v3 Live", LOCAL: "Whisper Small Q8 (local CPU)"}
+LANGUAGES = {"auto": "Auto detect", "pt": "Português", "en": "English"}
 DEFAULT_SHORTCUT = "Ctrl+Shift+F8"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "just-talk" / "settings.json"
 
@@ -32,19 +33,21 @@ def load_settings():
         key = data.get("api_key")
         shortcut = data.get("shortcut")
         engine = data.get("engine")
+        language = data.get("language")
         return (key if valid_key(key) else "", shortcut if isinstance(shortcut, str) else DEFAULT_SHORTCUT,
-                engine if isinstance(engine, str) and engine in ENGINES else LIVE)
+                engine if isinstance(engine, str) and engine in ENGINES else LIVE,
+                language if isinstance(language, str) and language in LANGUAGES else "auto")
     except (OSError, ValueError, AttributeError):
-        return "", DEFAULT_SHORTCUT, LIVE
+        return "", DEFAULT_SHORTCUT, LIVE, "auto"
 
 
-def save_settings(key, shortcut, engine):
+def save_settings(key, shortcut, engine, language):
     CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     output = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG.parent, delete=False)
     temp = Path(output.name)  # NamedTemporaryFile is created with permissions 0600.
     try:
         with output:
-            json.dump({"api_key": key, "shortcut": shortcut, "engine": engine}, output)
+            json.dump({"api_key": key, "shortcut": shortcut, "engine": engine, "language": language}, output)
         temp.replace(CONFIG)
     finally:
         temp.unlink(missing_ok=True)
@@ -63,7 +66,7 @@ class App:
         self.session = self.overlay = self.target = self.keyboard = None
         self.finishing = self.idle_stop = self.pending_copied = False
         self.last = self.pending = ""
-        self.api_key, shortcut, self.engine = load_settings()
+        self.api_key, shortcut, self.engine, self.language = load_settings()
         self.wayland = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
         self.shortcut = tk.StringVar(value=shortcut)
         self.status = tk.StringVar(value="Save your ElevenLabs API key to start."
@@ -89,6 +92,10 @@ class App:
         self.engine_box.set(ENGINES[self.engine])
         self.engine_box.pack(fill="x", pady=(4, 10))
         self.engine_box.bind("<<ComboboxSelected>>", lambda _: self.settings_enabled(True))
+        ttk.Label(panel, text="Spoken language (local model)").pack(anchor="w")
+        self.language_box = ttk.Combobox(panel, state="readonly", values=list(LANGUAGES.values()))
+        self.language_box.set(LANGUAGES[self.language])
+        self.language_box.pack(fill="x", pady=(4, 10))
         ttk.Label(panel, text="ElevenLabs API key" + (" (saved)" if self.api_key else "")).pack(anchor="w")
         self.key_entry = ttk.Entry(panel, width=52, show="*")
         self.key_entry.pack(fill="x", pady=(4, 10))
@@ -113,6 +120,7 @@ class App:
 
     def save(self):
         engine = tuple(ENGINES)[self.engine_box.current()]
+        language = tuple(LANGUAGES)[self.language_box.current()]
         key = (self.key_entry.get() or self.api_key) if engine == LIVE else self.api_key
         if engine == LIVE and not valid_key(key):
             self.status.set("Enter an ElevenLabs API key without spaces or line breaks.")
@@ -123,7 +131,7 @@ class App:
             if self.keyboard and not self.keyboard.bind_start(self.keyboard.parse(shortcut)):
                 self.status.set("That shortcut is already in use. Choose another.")
                 return
-            save_settings(key, shortcut, engine)
+            save_settings(key, shortcut, engine, language)
         except (OSError, ValueError) as exc:
             if self.keyboard and self.keyboard.start != old:
                 if old:
@@ -133,7 +141,7 @@ class App:
                     self.keyboard.start = None
             self.status.set(str(exc) if isinstance(exc, ValueError) else "Could not save settings.")
             return
-        self.api_key, self.engine = key, engine
+        self.api_key, self.engine, self.language = key, engine, language
         if engine == LIVE:
             self.key_entry.delete(0, "end")
         if self.keyboard:
@@ -168,7 +176,8 @@ class App:
             return
         play_cue(True)  # Play before opening the microphone, not into the transcription.
         try:
-            self.session = whisper_local.LocalSession(*local_assets) if local_assets else Session(self.api_key)
+            self.session = (whisper_local.LocalSession(*local_assets, self.language)
+                            if local_assets else Session(self.api_key))
         except OSError:
             play_cue(False)
             if global_start:
@@ -209,8 +218,10 @@ class App:
             play_cue(False)
 
     def settings_enabled(self, enabled):
-        for widget in (self.engine_box, self.save_button):
+        for widget in (self.engine_box, self.language_box, self.save_button):
             widget.state(["!disabled" if enabled else "disabled"])
+        local = enabled and self.engine_box.get() == ENGINES[LOCAL]
+        self.language_box.state(["!disabled" if local else "disabled"])
         self.key_entry.state(["!disabled" if enabled and self.engine_box.get() == ENGINES[LIVE] else "disabled"])
         if self.keyboard:
             self.short_entry.state(["!disabled" if enabled else "disabled"])

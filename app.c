@@ -11,8 +11,9 @@
 #define IDLE_MS 5000
 #define CREDNAME L"ElevenLabs Live Dictation"
 #include "local_gate.h"
-static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay,enginebox;
+static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay,enginebox,languagebox;
 static bool use_local,quit_requested;
+static W language[8]=L"auto";
 static Shortcut shortcut={0x77,3};static int hotid=101;static bool registered;
 static W *apiKey;static W shortname[90]=L"Ctrl+Alt+F8";
 static const W *readytext=L"Ready. Use your shortcut from any text field.";
@@ -27,8 +28,10 @@ static H control(H parent,S cls,S text,D style,int x,int y,int w,int h,int id){
     H c=CreateWindowExW(0,cls,text,(UI)|style,x,y,w,h,parent,(H)(UP)id,instance,0);
     SendMessageW(c,0x30,(UP)font,1);return c;}
 static bool local_selected(void){return SendMessageW(enginebox,0x147,0,0)==1;} // CB_GETCURSEL
+static int language_index(void){return SendMessageW(languagebox,0x147,0,0);}
 static void settings_enabled(bool yes){
     EnableWindow(keybox,yes&&!local_selected());EnableWindow(enginebox,yes);
+    EnableWindow(languagebox,yes&&local_selected());
     EnableWindow(shortcutbox,yes);EnableWindow(savebtn,yes);
 }
 static void loadsettings(void){
@@ -38,6 +41,11 @@ static void loadsettings(void){
         !(n%2) && pref[n/2-1]==0 && pref[0]<=2 && parse_shortcut(pref+1,&candidate)) {
         shortcut=candidate;wcscpy(shortname,pref+1);use_local=pref[0]==2;
     }
+    // Separate value so the existing Preferences layout stays compatible.
+    D choice=0,choice_size=sizeof choice;
+    if(!RegGetValueW(HKCU,CFG,L"Language",0x10,0,&choice,&choice_size)&&choice<=2){
+        const W *codes[]={L"auto",L"pt",L"en"};wcscpy(language,codes[choice]);
+    }
     CRED *c=NULL;if(CredReadW(CREDNAME,1,0,&c)){
         if(c->CredentialBlobSize&&c->CredentialBlobSize<600){char *s=calloc(c->CredentialBlobSize+1,1);if(s){memcpy(s,c->CredentialBlob,c->CredentialBlobSize);apiKey=wide(s);
             volatile char*p=s;for(D i=0;i<c->CredentialBlobSize;i++)p[i]=0;free(s);}}CredFree(c);}
@@ -46,6 +54,7 @@ static void savesettings(void){
     W key[600]={0},name[90];GetWindowTextW(shortcutbox,name,90);Shortcut next;
     if(!parse_shortcut(name,&next)){alert(L"Use Ctrl, Alt, Shift, or Win plus a letter, digit, Space, or F-key. For example, Ctrl+Shift+Space. Windows reserves F12.");return;}
     bool local=local_selected();
+    D lang=(D)language_index();
     if(!local)GetWindowTextW(keybox,key,600);
     for (W *k=key; *k; ++k) {
         if (*k<=32 || *k>=127) {alert(L"Paste the API key without spaces or line breaks.");return;}
@@ -67,11 +76,14 @@ static void savesettings(void){
     if(ok){
         W pref[92]={local?2:0};wcscpy(pref+1,name);
         ok=!RegSetValueExW(reg,L"Preferences",0,3,(const unsigned char*)pref,(wcslen(name)+2)*sizeof(W));
+        ok=ok&&!RegSetValueExW(reg,L"Language",0,4,(const unsigned char*)&lang,4);
         RegCloseKey(reg);
     }
     if(!ok){if(change)UnregisterHotKey(mainwin,newid);alert(L"Windows could not save your preferences.");return;}
     if(change){if(registered)UnregisterHotKey(mainwin,hotid);hotid=newid;registered=true;}
-    shortcut=next;wcscpy(shortname,name);use_local=local;status(L"Settings saved. You can minimize this window.");
+    const W *codes[]={L"auto",L"pt",L"en"};
+    shortcut=next;wcscpy(shortname,name);use_local=local;wcscpy(language,codes[lang]);
+    status(L"Settings saved. You can minimize this window.");
 }
 enum { CUE_RATE=16000, CUE_NOTE=880, CUE_FADE=96 };
 typedef struct {
@@ -351,7 +363,7 @@ static void begin(void){
     InitializeCriticalSection(&s->lock);s->target=focus();s->last_speech=GetTickCount64();
     if(use_local){
         s->local=calloc(1,sizeof *s->local);
-        if(s->local){s->local->paths=paths;s->local->gate.noise=60;wcscpy(s->local->language,L"auto");}
+        if(s->local){s->local->paths=paths;s->local->gate.noise=60;wcscpy(s->local->language,language);}
     }else{
         s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
         if(s->auth){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");}
@@ -412,6 +424,7 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
     switch(message){
     case 0x111:
         if((w&0xffff)==2&&(w>>16)==1&&!active)settings_enabled(true);
+        if((w&0xffff)==6&&(w>>16)==1&&!active)settings_enabled(true);
         if((w&0xffff)==4&&!active)savesettings();
         if((w&0xffff)==5){
             W *current=active&&active->all.n?wide(active->all.data):NULL;
@@ -460,24 +473,30 @@ void start(void){
     instance=GetModuleHandleW(0);SetProcessDPIAware();font=GetStockObject(17);
     CLASS c={.lpfnWndProc=procedure,.hInstance=instance,.hIcon=LoadIconW(instance,(S)1),.hCursor=LoadCursorW(0,(S)32512),.hbrBackground=(H)16,.lpszClassName=CLASSNAME};
     if(!RegisterClassW(&c))ExitProcess(1);loadsettings();
-    mainwin=CreateWindowExW(0,CLASSNAME,APP,0x00ca0000,0x80000000,0x80000000,510,379,0,0,instance,0);
+    mainwin=CreateWindowExW(0,CLASSNAME,APP,0x00ca0000,0x80000000,0x80000000,510,440,0,0,instance,0);
     if(!mainwin)ExitProcess(1);
     control(mainwin,L"STATIC",L"Transcription model",0,20,17,465,20,0);
     enginebox=control(mainwin,L"COMBOBOX",L"",0x10000|3,20,39,455,110,2);
     SendMessageW(enginebox,0x143,0,(IP)L"ElevenLabs Scribe v3 Live"); // CB_ADDSTRING
     SendMessageW(enginebox,0x143,0,(IP)L"Whisper Small Q8 (local CPU)");
     SendMessageW(enginebox,0x14e,use_local?1:0,0); // CB_SETCURSEL
-    control(mainwin,L"STATIC",L"ElevenLabs API key",0,20,75,465,20,0);
-    keybox=control(mainwin,L"EDIT",L"",0x800000|0x10000|0x20|0x80,20,97,455,24,1);
+    control(mainwin,L"STATIC",L"Spoken language (local model)",0,20,75,465,20,0);
+    languagebox=control(mainwin,L"COMBOBOX",L"",0x10000|3,20,97,455,90,6);
+    SendMessageW(languagebox,0x143,0,(IP)L"Auto detect");
+    SendMessageW(languagebox,0x143,0,(IP)L"Português");
+    SendMessageW(languagebox,0x143,0,(IP)L"English");
+    SendMessageW(languagebox,0x14e,!wcscmp(language,L"pt")?1:!wcscmp(language,L"en")?2:0,0);
+    control(mainwin,L"STATIC",L"ElevenLabs API key",0,20,133,465,20,0);
+    keybox=control(mainwin,L"EDIT",L"",0x800000|0x10000|0x20|0x80,20,155,455,24,1);
     SendMessageW(keybox,0xc5,590,0);
-    control(mainwin,L"STATIC",apiKey?L"A key is saved. Enter a new key here to replace it.":L"Saved once in Windows Credential Manager.",0,20,126,455,20,0);
-    control(mainwin,L"STATIC",L"Start shortcut",0,20,159,455,20,0);
-    shortcutbox=control(mainwin,L"EDIT",shortname,0x800000|0x10000|0x80,20,182,455,24,3);
+    control(mainwin,L"STATIC",apiKey?L"A key is saved. Enter a new key here to replace it.":L"Saved once in Windows Credential Manager.",0,20,184,455,20,0);
+    control(mainwin,L"STATIC",L"Start shortcut",0,20,217,455,20,0);
+    shortcutbox=control(mainwin,L"EDIT",shortname,0x800000|0x10000|0x80,20,240,455,24,3);
     SendMessageW(shortcutbox,0xc5,85,0);
-    control(mainwin,L"STATIC",L"Pause to paste. Escape stops listening.",0,20,210,455,22,0);
-    savebtn=control(mainwin,L"BUTTON",L"Save settings",0x10000|1,20,243,118,32,4);
-    control(mainwin,L"BUTTON",L"Copy last transcript",0x10000,151,243,150,32,5);
-    statusbox=control(mainwin,L"STATIC",readytext,0,20,295,465,37,0);
+    control(mainwin,L"STATIC",L"Pause to paste. Escape stops listening.",0,20,268,455,22,0);
+    savebtn=control(mainwin,L"BUTTON",L"Save settings",0x10000|1,20,301,118,32,4);
+    control(mainwin,L"BUTTON",L"Copy last transcript",0x10000,151,301,150,32,5);
+    statusbox=control(mainwin,L"STATIC",readytext,0,20,353,465,37,0);
     settings_enabled(true);
     registered=RegisterHotKey(mainwin,hotid,0x4000|shortcut.mods,shortcut.key);
     if(!registered)status(L"Shortcut unavailable. Enter another and save.");

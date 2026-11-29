@@ -90,6 +90,28 @@ print('  Continuo ouvindo.  ')
             finally:
                 session.cancel()
 
+    def test_forced_language_skips_detection(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cli, model = root / 'cli', root / local.MODEL_NAME
+        cli.write_text('''#!/usr/bin/env python3
+import os, sys
+with open(os.environ['LANG_LOG'], 'a') as log:
+    log.write(sys.argv[sys.argv.index('-l') + 1] + '\\n')
+sys.stdin.buffer.read()
+print('  Frase em português.')
+''')
+        cli.chmod(0o700)
+        lang_log = root / 'languages.txt'
+        self.enterContext(patch.dict(os.environ, {'LANG_LOG': str(lang_log)}))
+        session = local.LocalSession(str(cli), model, 'pt')
+        try:
+            self.assertEqual(session.transcribe(25 * VOICE), 'Frase em português.')
+            self.assertEqual(session.transcribe(25 * VOICE), 'Frase em português.')
+        finally:
+            session.language_log.close()
+        self.assertEqual(lang_log.read_text().split(), ['pt', 'pt'])
+        self.assertEqual(session.language, 'pt')
+
     def test_missing_assets(self):
         with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, {'XDG_DATA_HOME': data}):
             with self.assertRaisesRegex(ValueError, 'Whisper model not found'):

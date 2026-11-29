@@ -37,7 +37,7 @@ class ContinuousDictationTest(unittest.TestCase):
         other = tk.Toplevel(root)
         field = tk.Entry(other, width=50)
         field.pack()
-        with patch.object(module, "load_settings", return_value=("test-key", module.DEFAULT_SHORTCUT, module.LIVE)):
+        with patch.object(module, "load_settings", return_value=("test-key", module.DEFAULT_SHORTCUT, module.LIVE, "auto")):
             app = module.App(root)
         self.addCleanup(app.keyboard.display.close)
         root.update()
@@ -116,8 +116,10 @@ class ContinuousDictationTest(unittest.TestCase):
             app.engine_box.event_generate("<<ComboboxSelected>>")
             root.update()
             self.assertTrue(app.key_entry.instate(["disabled"]))
+            self.assertTrue(app.language_box.instate(["!disabled", "readonly"]))
+            app.language_box.current(1)
             app.save()
-            self.assertEqual(module.load_settings(), ("", module.DEFAULT_SHORTCUT, module.LOCAL))
+            self.assertEqual(module.load_settings(), ("", module.DEFAULT_SHORTCUT, module.LOCAL, "pt"))
             self.assertEqual(module.CONFIG.stat().st_mode & 0o777, 0o600)
             with patch.object(module.whisper_local, "assets", side_effect=ValueError("No model")):
                 app.begin(False)
@@ -128,7 +130,7 @@ class ContinuousDictationTest(unittest.TestCase):
                     "LocalSession", return_value=FakeSession("test-key")) as local:
                 app.begin(False)
                 live.assert_not_called()
-                local.assert_called_once_with("whisper-cli", Path("model"))
+                local.assert_called_once_with("whisper-cli", Path("model"), "pt")
                 self.assertIn("Listening locally", app.status.get())
                 self.assertTrue(app.engine_box.instate(["disabled"]))
                 # Local dictation has no inactivity cutoff; the fake session reports expired.
@@ -143,11 +145,12 @@ class ContinuousDictationTest(unittest.TestCase):
             app.engine_box.current(0)
             app.engine_box.event_generate("<<ComboboxSelected>>")
             app.key_entry.insert(0, "test-key")
+            self.assertTrue(app.language_box.instate(["disabled"]))
             app.save()
-            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LIVE))
+            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LIVE, "pt"))
             app.engine_box.current(1)
             app.save()
-            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LOCAL))
+            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LOCAL, "pt"))
         finally:
             app.hide_overlay()
 

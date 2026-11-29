@@ -72,13 +72,15 @@ class Phrases:
 
 
 class LocalSession(Capture):
-    def __init__(self, cli, model):
+    def __init__(self, cli, model, language="auto"):
         self.cli, self.model = cli, model
         self.phrases = Phrases()
         self.canceled = threading.Event()
         # whisper.cpp runs a second encoder pass just to detect the language. Detect it once,
-        # then pin it for the rest of the session: about 40% less CPU per phrase.
-        self.language = None
+        # then pin it for the rest of the session: about 40% less CPU per phrase. A language
+        # chosen in settings skips detection entirely.
+        self.preferred = None if language == "auto" else language
+        self.language = self.preferred
         self.language_log = tempfile.TemporaryFile()
         super().__init__()
 

@@ -13,6 +13,7 @@ public static class Win {
     [DllImport("user32", EntryPoint="SendMessageW")] public static extern IntPtr Send(IntPtr w, uint m, IntPtr a, IntPtr b);
     [DllImport("user32")] public static extern bool RegisterHotKey(IntPtr w, int id, uint mod, uint vk);
     [DllImport("user32")] public static extern bool UnregisterHotKey(IntPtr w, int id);
+    [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr w);
 }
 '@
 $installer = (Resolve-Path $InstallerPath).Path
@@ -54,7 +55,14 @@ try {
     $selector = [Win]::GetDlgItem($h,2)
     if ($selector -eq [IntPtr]::Zero -or [Win]::Send($selector,0x146,0,0).ToInt64() -ne 2) { throw 'Missing model choices.' }
     if ([Win]::Send($selector,0x147,0,0).ToInt64() -ne 0) { throw 'Default model should be ElevenLabs.' }
+    $language = [Win]::GetDlgItem($h,6)
+    if ($language -eq [IntPtr]::Zero -or [Win]::Send($language,0x146,0,0).ToInt64() -ne 3) { throw 'Missing language choices.' }
+    if ([Win]::Send($language,0x147,0,0).ToInt64() -ne 0) { throw 'Default language should be automatic.' }
+    if ([Win]::IsWindowEnabled($language)) { throw 'Language should be disabled for ElevenLabs.' }
     [Win]::Send($selector,0x14e,1,0) | Out-Null
+    [Win]::Send($h,0x111,0x10002,0) | Out-Null
+    if (![Win]::IsWindowEnabled($language)) { throw 'Language should be enabled for local Whisper.' }
+    [Win]::Send($language,0x14e,1,0) | Out-Null
     [Win]::SendMessage([Win]::GetDlgItem($h,3),0x0c,0,'Ctrl+Shift+F9') | Out-Null
     [Win]::Send($h,0x111,4,0) | Out-Null
     Assert-HotkeyReserved
@@ -64,8 +72,10 @@ try {
     $h = $app.MainWindowHandle
     $selector = [Win]::GetDlgItem($h,2)
     if ([Win]::Send($selector,0x147,0,0).ToInt64() -ne 1) { throw 'Local model choice was not saved.' }
+    if ([Win]::Send([Win]::GetDlgItem($h,6),0x147,0,0).ToInt64() -ne 1) { throw 'Portuguese language choice was not saved.' }
     Assert-HotkeyReserved
     [Win]::Send($selector,0x14e,0,0) | Out-Null
+    [Win]::Send($h,0x111,0x10002,0) | Out-Null
     [Win]::SendMessage([Win]::GetDlgItem($h,1),0x0c,0,'ci-placeholder-key') | Out-Null
     [Win]::Send($h,0x111,4,0) | Out-Null
 } finally { Close-App $app }
@@ -74,4 +84,4 @@ try {
     if ([Win]::Send([Win]::GetDlgItem($app.MainWindowHandle,2),0x147,0,0).ToInt64() -ne 0) { throw 'Could not switch back to ElevenLabs.' }
     Assert-HotkeyReserved
 } finally { Close-App $app }
-Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, model switching, and saved global shortcut.'
+Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, model and language switching, and saved global shortcut.'
