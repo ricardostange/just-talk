@@ -395,7 +395,7 @@ static void deliver_segments(Session*s){
 static void complete(Session*s){
     UnregisterHotKey(mainwin,ESC_ID);stopmic(s,false);hide_overlay();deliver_segments(s);
     active=0;settings_enabled(true);
-    if(s->idle_stop&&(!s->local||s->success)){
+    if(s->idle_stop){
         if(s->unpasted.n)status(s->clipboard_ok?L"Stopped after inactivity. Unpasted text is on the clipboard.":
             L"Stopped after inactivity. Clipboard busy; use Copy last transcript to retry.");
         else status(L"Stopped after 5 seconds of inactivity.");
@@ -424,8 +424,10 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
     case 0x113:
         if(active){
             if(active->wave){
+                // Only the paid live service stops on inactivity; local dictation listens until stopped.
                 if(active->local)harvest(active,true);
-                if(inactive(active))end(true);else if(!active->local)harvest(active,true);
+                else if(inactive(active))end(true);
+                else harvest(active,true);
             }
             if(!quit_requested)deliver_segments(active);
         }
@@ -444,7 +446,7 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
             if(active&&active->local){
                 quit_requested=true;
                 EnterCriticalSection(&active->lock);active->local->canceled=true;LeaveCriticalSection(&active->lock);
-                end(true);return 0;
+                end(false);return 0;
             }
             end(true);
         }

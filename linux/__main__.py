@@ -225,9 +225,7 @@ class App:
             self.keyboard.release_escape()
         self.hide_overlay()
         self.record_button.state(["disabled"])
-        if idle and self.engine == LOCAL:
-            self.status.set(f"Microphone off after {IDLE_SECONDS} seconds of inactivity. Finishing transcription…")
-        elif not idle:
+        if not idle:
             self.status.set("Finishing transcription…")
 
     def copy(self, text):
@@ -303,7 +301,8 @@ class App:
                     self.deliver(text)
                     text = ""
                 self.complete(data)
-        if self.session and not self.finishing and self.session.idle():
+        # Only the paid live service stops on inactivity; local dictation listens until stopped.
+        if self.engine == LIVE and self.session and not self.finishing and self.session.idle():
             self.finish(idle=True)
         # Coalesce queued results so they don't overwrite each other's clipboard.
         if text:

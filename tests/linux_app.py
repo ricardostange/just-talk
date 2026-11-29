@@ -131,6 +131,13 @@ class ContinuousDictationTest(unittest.TestCase):
                 local.assert_called_once_with("whisper-cli", Path("model"))
                 self.assertIn("Listening locally", app.status.get())
                 self.assertTrue(app.engine_box.instate(["disabled"]))
+                # Local dictation has no inactivity cutoff; the fake session reports expired.
+                app.session.expired = True
+                for _ in range(12):
+                    root.update()
+                    time.sleep(0.01)
+                self.assertFalse(app.session.stopped)
+                self.assertIsNotNone(app.session)
                 app.complete("")
                 self.assertTrue(app.engine_box.instate(["!disabled", "readonly"]))
             app.engine_box.current(0)

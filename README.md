@@ -1,6 +1,6 @@
 # Just Talk
 
-Continuous dictation for Windows and Linux with ElevenLabs Scribe v3 Live or local Whisper Small Q8. On Windows and Linux/X11, focus a text field and press the global shortcut. A short rising sound and a **Recording** indicator near the top of the active monitor mark the start. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 5 seconds without speech it stops listening automatically. Press Escape to stop sooner and finalize any remaining phrase. When the microphone stops, the indicator disappears and a short falling sound plays.
+Continuous dictation for Windows and Linux with ElevenLabs Scribe v3 Live or local Whisper Small Q8. On Windows and Linux/X11, focus a text field and press the global shortcut. A short rising sound and a **Recording** indicator near the top of the active monitor mark the start. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. With the paid live service, it also stops listening after 5 seconds without speech. Press Escape to stop sooner and finalize any remaining phrase. Local dictation never stops on its own; it keeps listening until you press Escape. When the microphone stops, the indicator disappears and a short falling sound plays.
 
 ## Install on Windows
 
@@ -33,7 +33,7 @@ The app pastes text, but never presses Enter to send it. If the original window 
 
 ### Whisper Small Q8 (local CPU)
 
-Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. Pasting takes the 1.5-second pause **plus** local processing time. The mic stops after 5 seconds without detected voice activity; already captured phrases can still paste once processing completes. Escape stops recording and finalizes the last phrase.
+Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. Pasting takes the 1.5-second pause **plus** local processing time. There is no inactivity cutoff in this mode: the microphone stays on until you press Escape, which finalizes the last phrase. Long phrases are cut at about 25 seconds to stay inside Whisper's 30-second window.
 
 The [multilingual Small Q8 weights (`ggml-small-q8_0.bin`, 264 MB)](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin) and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) are optional separate downloads. Use whisper.cpp v1.9.2 or newer:
 
