@@ -71,10 +71,7 @@ print('  Continuo ouvindo.  ')
                 mic.write(2 * VOICE + local.PAUSE_BLOCKS * SILENCE)
                 self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
                 self.assertFalse(session.stopping.is_set())
-                with session.changed:
-                    last = session.last_speech
-                with patch.object(speech.time, 'monotonic', return_value=last + speech.IDLE_SECONDS):
-                    self.assertTrue(session.idle())
+                # Local dictation has no inactivity cutoff; only an explicit stop ends it.
                 mic.write(2 * VOICE)
                 session.stop()
                 self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
