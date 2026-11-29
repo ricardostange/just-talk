@@ -1,5 +1,6 @@
 #include "win.h"
 #include "core.h"
+#include <math.h>
 #define EV_DONE 0x8012
 #define ESC_ID 200
 #define RATE 16000
@@ -65,6 +66,26 @@ static void savesettings(void){
     if(change){if(registered)UnregisterHotKey(mainwin,hotid);hotid=newid;registered=true;}
     shortcut=next;wcscpy(shortname,name);status(L"Settings saved. You can minimize this window.");
 }
+enum { CUE_RATE=16000, CUE_NOTE=880, CUE_FADE=96 };
+typedef struct {
+    char riff[4];uint32_t riff_size;char format[8];uint32_t fmt_size;uint16_t pcm,channels;
+    uint32_t rate,bytes_per_second;uint16_t align,bits;char data[4];uint32_t size;
+    int16_t samples[2*CUE_NOTE];
+} Cue;
+_Static_assert(offsetof(Cue,samples)==44,"PCM WAV header layout");
+static void play_cue(bool start){
+    Cue cue={"RIFF",36+4*CUE_NOTE,"WAVEfmt ",16,1,1,CUE_RATE,2*CUE_RATE,2,16,"data",4*CUE_NOTE,{0}};
+    const int frequencies[2]={start?620:880,start?880:620};
+    for(int note=0;note<2;note++){
+        double step=6.283185307179586*frequencies[note]/CUE_RATE;
+        for(int i=0;i<CUE_NOTE;i++){
+            int edge=i<CUE_NOTE/2?i:CUE_NOTE-1-i;
+            double gain=edge<CUE_FADE?(double)edge/CUE_FADE:1.0;
+            cue.samples[note*CUE_NOTE+i]=(int16_t)(4300*gain*sin(step*i));
+        }
+    }
+    PlaySoundW((S)&cue,0,0x0004|0x0002);  // SND_MEMORY | SND_NODEFAULT, synchronous.
+}
 static void show_overlay(void){
     MONITOR m={.cbSize=sizeof m};m.rcWork=(RECT){0,0,1000,700};
     GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(),2),&m);
@@ -74,7 +95,7 @@ static void show_overlay(void){
     if(overlay){SendMessageW(overlay,0x30,(UP)font,0);
         SetLayeredWindowAttributes(overlay,0,255,2);ShowWindow(overlay,4);}
 }
-static void hide_overlay(void){if(overlay){DestroyWindow(overlay);overlay=0;}}
+static void hide_overlay(void){if(overlay){DestroyWindow(overlay);overlay=0;play_cue(false);}}
 typedef struct Block {struct Block *next;D len;char data[BLOCK];} Block;
 typedef struct {
     LOCK lock;Block*head,*tail;unsigned queued;bool stop,overrun,idle_stop;
@@ -119,7 +140,9 @@ static bool startmic(Session*s){
     for(int i=0;i<NBUF;i++){WAVEHDR*h=&s->hdr[i];h->lpData=s->samples[i];h->dwBufferLength=BLOCK;
         if(waveInPrepareHeader(s->wave,h,sizeof *h))return false;s->prepared++;
         if(waveInAddBuffer(s->wave,h,sizeof *h))return false;}
-    return !waveInStart(s->wave);
+    play_cue(true);  // The microphone is open but not capturing yet.
+    if(waveInStart(s->wave)){play_cue(false);return false;}
+    return true;
 }
 static Buf take_segments(Session*s){
     EnterCriticalSection(&s->lock);
@@ -240,11 +263,12 @@ static void begin(void){
     if(!s){UnregisterHotKey(mainwin,ESC_ID);alert(L"Could not allocate dictation memory.");return;}
     InitializeCriticalSection(&s->lock);s->target=focus();s->last_speech=GetTickCount64();
     s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
-    bool ok=s->auth&&startmic(s);
-    if(ok){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");
-        show_overlay();ok=overlay!=NULL;}
-    H worker=ok?CreateThread(0,0,transcribe,s,0,0):NULL;
-    if(!worker){UnregisterHotKey(mainwin,ESC_ID);release_session(s);hide_overlay();
+    bool recording=s->auth&&startmic(s);
+    if(recording){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");
+        show_overlay();}
+    H worker=recording&&overlay?CreateThread(0,0,transcribe,s,0,0):NULL;
+    if(!worker){UnregisterHotKey(mainwin,ESC_ID);release_session(s);
+        if(overlay)hide_overlay();else if(recording)play_cue(false);
         alert(L"Could not start recording. Check the default microphone and Windows microphone permissions.");return;}
     CloseHandle(worker);active=s;settings_enabled(false);status(L"Listening. Pause to paste; Escape stops.");
 }
@@ -311,7 +335,10 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
         return 0;
     case EV_DONE:if((Session*)w==active)complete(active);return 0;
     case 0x10:
-        if(active){if(MessageBoxW(window,L"Quit and discard pending dictation?",APP,0x24)!=6)return 0;}
+        if(active){
+            if(MessageBoxW(window,L"Quit and discard pending dictation?",APP,0x24)!=6)return 0;
+            end(true);
+        }
         DestroyWindow(window);return 0;
     case 2:PostQuitMessage(0);return 0;
     }return DefWindowProcW(window,message,w,l);

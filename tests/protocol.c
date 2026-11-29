@@ -20,12 +20,24 @@ static volatile int closing,ws_sent,done;
 static uint64_t clock_ms;
 static pthread_t reader;
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
+static int16_t first_note[CUE_NOTE];
+static unsigned cue_count;
 static D(*receivefn)(H);
 static void *pump(void *arg){receivefn(arg);return NULL;}
 H CreateThread(H a,size_t b,D(*fn)(H),H arg,D d,D*e){receivefn=fn;assert(!pthread_create(&reader,0,pump,arg));return (H)7;}
 D WaitForSingleObject(H h,D ms){pthread_join(reader,0);return 0;}
 void Sleep(D d){usleep(d*100);}
 uint64_t GetTickCount64(void){return __atomic_load_n(&clock_ms,__ATOMIC_RELAXED);}
+B PlaySoundW(S audio,H instance,D flags){
+    const Cue *cue=(const Cue *)audio;
+    assert(flags==6&&!memcmp(cue->riff,"RIFF",4)&&!memcmp(cue->format,"WAVEfmt ",8));
+    assert(cue->size==sizeof cue->samples&&cue->rate==16000&&cue->channels==1&&cue->bits==16);
+    assert(cue->samples[0]==0&&cue->samples[2*CUE_NOTE-1]==0);
+    assert(memcmp(cue->samples,cue->samples+CUE_NOTE,sizeof first_note));
+    if(cue_count++==0)memcpy(first_note,cue->samples,sizeof first_note);
+    else assert(!memcmp(first_note,cue->samples+CUE_NOTE,sizeof first_note));
+    return true;
+}
 B CloseHandle(H h){return true;}
 void EnterCriticalSection(LOCK *l){assert(!pthread_mutex_lock(&mutex));}
 void LeaveCriticalSection(LOCK *l){assert(!pthread_mutex_unlock(&mutex));}
@@ -108,5 +120,6 @@ int main(void){
     Session rejected={0};rejected.auth=s.auth;auth_error=1;atomic_set(&done,0);
     transcribe(&rejected);
     assert(!rejected.success&&atomic_read(&done)&&strstr(rejected.error,"HTTP 401"));
+    play_cue(true);play_cue(false);assert(cue_count==2);
     puts("Passed shortcut/JSON, automatic language, no-verbatim, Live VAD, multiple commits, stop flush, idle cutoff and failed authentication.");
 }

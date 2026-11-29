@@ -4,7 +4,7 @@ import queue
 import time
 import tkinter as tk
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from Xlib import X
 from Xlib.ext import xtest
@@ -30,6 +30,7 @@ class FakeSession:
 
 class ContinuousDictationTest(unittest.TestCase):
     def test_indicator_multiple_pastes_focus_fallback_and_escape(self):
+        cues = self.enterContext(patch.object(module, "play_cue"))
         root = tk.Tk()
         self.addCleanup(root.destroy)
         other = tk.Toplevel(root)
@@ -65,6 +66,7 @@ class ContinuousDictationTest(unittest.TestCase):
         self.assertEqual(len(app.overlay.winfo_children()), 1)
         self.assertIn("Recording", app.overlay.winfo_children()[0].cget("text"))
         self.assertTrue(app.overlay.winfo_ismapped())
+        self.assertEqual(cues.call_args_list, [call(True)])
         session.events.put(("segment", "Primeira frase."))
         until(lambda: field.get() == "Primeira frase.")
         session.events.put(("segment", "Segunda frase."))
@@ -85,6 +87,7 @@ class ContinuousDictationTest(unittest.TestCase):
         self.assertEqual(root.clipboard_get(), "Não colar em outra janela. Última fala.")
         self.assertEqual(field.get(), "Primeira frase. Segunda frase.")
         self.assertFalse(session.auto_stopped)
+        self.assertEqual(cues.call_args_list, [call(True), call(False)])
 
         with patch.object(module, "Session", FakeSession):
             tap("Control_L", "Shift_L", "F8")
@@ -96,6 +99,7 @@ class ContinuousDictationTest(unittest.TestCase):
         idle_session.events.put(("done", ""))
         until(lambda: app.session is None)
         self.assertIn("5 seconds of inactivity", app.status.get())
+        self.assertEqual(cues.call_args_list, [call(True), call(False), call(True), call(False)])
 
 
 if __name__ == "__main__":

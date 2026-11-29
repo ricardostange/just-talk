@@ -1,6 +1,6 @@
 # Just Talk
 
-Continuous dictation using ElevenLabs Scribe v3 Live for Windows and Linux. On Windows and Linux/X11, focus a text field and press the global shortcut. A **Recording** indicator appears near the top of the active monitor. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 5 seconds without recognized speech it stops sending audio automatically and hides the indicator. Press Escape to stop sooner and finalize any remaining phrase.
+Continuous dictation using ElevenLabs Scribe v3 Live for Windows and Linux. On Windows and Linux/X11, focus a text field and press the global shortcut. A short rising sound and a **Recording** indicator near the top of the active monitor mark the start. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 5 seconds without recognized speech it stops sending audio automatically. Press Escape to stop sooner and finalize any remaining phrase. When the microphone stops, the indicator disappears and a short falling sound plays.
 
 ## Install on Windows
 

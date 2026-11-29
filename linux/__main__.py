@@ -10,6 +10,7 @@ import tempfile
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from feedback import play_cue
 from speech import IDLE_SECONDS, Session
 
 TITLE = "Just Talk"
@@ -142,9 +143,11 @@ class App:
             self.root.deiconify()
             self.status.set("Escape is unavailable. Use Start listening and Stop in this window.")
             return
+        play_cue(True)  # Play before opening the microphone, not into the transcription.
         try:
             self.session = Session(self.api_key)
         except OSError:
+            play_cue(False)
             if global_start:
                 self.keyboard.release_escape()
             self.root.deiconify()
@@ -179,6 +182,7 @@ class App:
         if self.overlay:
             self.overlay.destroy()
             self.overlay = None
+            play_cue(False)
 
     def settings_enabled(self, enabled):
         for widget in (self.key_entry, self.save_button):
@@ -283,7 +287,8 @@ class App:
         if self.session:
             if not messagebox.askyesno(TITLE, "Quit and discard pending dictation?", parent=self.root):
                 return
-            self.session.stop()
+            self.session.stop(idle=True)
+            self.hide_overlay()
         if self.keyboard:
             self.keyboard.display.close()
         self.root.destroy()

@@ -78,6 +78,7 @@ extern B OpenClipboard(H),EmptyClipboard(void),CloseClipboard(void);
 extern H SetClipboardData(D,H);
 extern unsigned SendInput(unsigned,INPUT*,int);extern short GetAsyncKeyState(int);
 extern H ShellExecuteW(H,S,S,S,S,int);
+extern B PlaySoundW(S,H,D);
 extern D waveInOpen(H*,D,const WAVEFMT*,UP,UP,D),waveInPrepareHeader(H,WAVEHDR*,D),waveInUnprepareHeader(H,WAVEHDR*,D),waveInAddBuffer(H,WAVEHDR*,D),waveInStart(H),waveInReset(H),waveInClose(H);
 extern H WinHttpOpen(S,D,S,S,D),WinHttpConnect(H,S,U,D),WinHttpOpenRequest(H,S,S,S,S,S*,D),WinHttpWebSocketCompleteUpgrade(H,UP);
 extern B WinHttpSetTimeouts(H,int,int,int,int),WinHttpSetOption(H,D,void*,D),WinHttpSendRequest(H,S,D,void*,D,D,UP),WinHttpReceiveResponse(H,H),WinHttpCloseHandle(H),WinHttpQueryHeaders(H,D,S,void*,D*,D*),WinHttpReadData(H,void*,D,D*);
