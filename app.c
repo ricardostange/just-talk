@@ -108,7 +108,7 @@ enum { LOCAL_PATH=260 };
 typedef struct {W folder[LOCAL_PATH],cli[LOCAL_PATH];} WhisperPaths;
 typedef struct Phrase {struct Phrase *next;size_t len;char data[];} Phrase;
 typedef struct {
-    WhisperPaths paths;VoiceGate gate;
+    WhisperPaths paths;VoiceGate gate;W language[8];
     Phrase *head,*tail;unsigned queued;bool canceled;
 } Local;
 typedef struct {
@@ -351,7 +351,7 @@ static void begin(void){
     InitializeCriticalSection(&s->lock);s->target=focus();s->last_speech=GetTickCount64();
     if(use_local){
         s->local=calloc(1,sizeof *s->local);
-        if(s->local){s->local->paths=paths;s->local->gate.noise=60;}
+        if(s->local){s->local->paths=paths;s->local->gate.noise=60;wcscpy(s->local->language,L"auto");}
     }else{
         s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
         if(s->auth){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");}

@@ -103,6 +103,11 @@ static void expect_segment(Session*s,const char*expected){
 }
 int main(void){
     Shortcut k;assert(parse_shortcut(L"Ctrl+Alt+F8",&k)&&k.mods==3&&k.key==0x77);
+    char lang[8];double probability=0;
+    assert(parse_language("whisper_full: auto-detected language: pt (p = 0.98)\n",lang,sizeof lang,&probability));
+    assert(!strcmp(lang,"pt")&&probability>0.9&&probability<1.0);
+    assert(parse_language("auto-detected language: en\n",lang,sizeof lang,&probability)&&!strcmp(lang,"en")&&probability==0);
+    assert(!parse_language("lang = auto, task = transcribe",lang,sizeof lang,&probability));
     assert(parse_shortcut(L"Win + Shift + Space",&k)&&k.mods==12&&k.key==32);
     assert(!parse_shortcut(L"Alt+F12",&k)&&!parse_shortcut(L"Ctrl+A+B",&k)&&!parse_shortcut(L"A",&k));
     Buf b={0};assert(field("{\"words\":[{\"text\":\"wrong\"}],\"text\":\"ol\\u00e1 \\ud83c\\udf0e\"}","text",&b));

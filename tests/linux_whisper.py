@@ -38,18 +38,24 @@ class WhisperTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cli, model = root / 'cli with spaces', root / local.MODEL_NAME
         cli.write_text('''#!/usr/bin/env python3
-import sys, wave
+import os, sys, wave
 assert '-ng' in sys.argv
-assert sys.argv[sys.argv.index('-l') + 1] == 'auto'
+language = sys.argv[sys.argv.index('-l') + 1]
+assert language in ('auto', 'pt')
+with open(os.environ['LANG_LOG'], 'a') as log:
+    log.write(language + '\\n')
 assert sys.argv[sys.argv.index('-m') + 1].endswith('ggml-small-q8_0.bin')
 with wave.open(sys.stdin.buffer, 'rb') as src:
     assert (src.getframerate(), src.getsampwidth(), src.getnchannels()) == (16000, 2, 1)
     assert src.getnframes() >= 3200
     src.readframes(src.getnframes())
+print("auto-detected language: pt (p = 0.98)", file=sys.stderr)
 print('  Olá!')
 print('  Continuo ouvindo.  ')
 ''')
         cli.chmod(0o700)
+        lang_log = root / 'languages.txt'
+        self.enterContext(patch.dict(os.environ, {'LANG_LOG': str(lang_log)}))
         read, write = os.pipe()
         with os.fdopen(read, 'rb') as audio, os.fdopen(write, 'wb', buffering=0) as mic:
             real_popen = speech.subprocess.Popen
@@ -68,14 +74,18 @@ print('  Continuo ouvindo.  ')
             cloud = self.enterContext(patch.object(speech.websocket, 'create_connection'))
             session = local.LocalSession(str(cli), model)
             try:
-                mic.write(2 * VOICE + local.PAUSE_BLOCKS * SILENCE)
+                # 2.5 s of speech per phrase, enough to trust language detection.
+                speech_blocks = 25 * VOICE
+                mic.write(speech_blocks + local.PAUSE_BLOCKS * SILENCE)
                 self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
                 self.assertFalse(session.stopping.is_set())
                 # Local dictation has no inactivity cutoff; only an explicit stop ends it.
-                mic.write(2 * VOICE)
+                mic.write(speech_blocks)
                 session.stop()
                 self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
                 self.assertEqual(session.events.get(timeout=3), ('done', ''))
+                # Only the first phrase pays for language detection.
+                self.assertEqual(lang_log.read_text().split(), ['auto', 'pt'])
                 cloud.assert_not_called()
             finally:
                 session.cancel()

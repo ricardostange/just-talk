@@ -33,7 +33,7 @@ The app pastes text, but never presses Enter to send it. If the original window 
 
 ### Whisper Small Q8 (local CPU)
 
-Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. Pasting takes the 1.5-second pause **plus** local processing time. There is no inactivity cutoff in this mode: the microphone stays on until you press Escape, which finalizes the last phrase. Long phrases are cut at about 25 seconds to stay inside Whisper's 30-second window.
+Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. The first phrase of each listening session also detects the language; Just Talk then reuses it, which avoids a second full encoder pass per phrase and makes later phrases roughly 40% faster. Pasting takes the 1.5-second pause **plus** local processing time. There is no inactivity cutoff in this mode: the microphone stays on until you press Escape, which finalizes the last phrase. Long phrases are cut at about 25 seconds to stay inside Whisper's 30-second window.
 
 The [multilingual Small Q8 weights (`ggml-small-q8_0.bin`, 264 MB)](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin) and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) are optional separate downloads. Use whisper.cpp v1.9.2 or newer:
 

@@ -46,3 +46,26 @@ static Clip gate_feed(VoiceGate *g,const char *pcm,size_t n,bool *activity){
     if(g->quiet>=LOCAL_PAUSE||g->len>sizeof g->pcm-BLOCK)return gate_flush(g);
     return (Clip){0};
 }
+// whisper-cli reports the detected language and confidence on stderr for "-l auto".
+static bool parse_language(const char *log,char *code,size_t cap,double *probability){
+    static const char key[]="auto-detected language: ";
+    for(const char *p=log;*p;p++){
+        size_t i=0;while(key[i]&&p[i]==key[i])i++;
+        if(key[i])continue;
+        p+=i;size_t n=0;
+        while(n+1<cap&&p[n]>='a'&&p[n]<='z')n++;
+        if(n<2||n>3)return false;
+        memcpy(code,p,n);code[n]=0;
+        if(probability){
+            const char *q=p+n;
+            if(!memcmp(q," (p = ",6)){
+                q+=6;double v=0;int digits=0,scale=0;
+                for(;*q>='0'&&*q<='9';q++){v=v*10+(*q-'0');digits++;}
+                if(*q=='.')for(q++;*q>='0'&&*q<='9';q++,scale++)v+=(*q-'0')/pow(10,scale+1);
+                *probability=digits?v:0;
+            }else *probability=0;
+        }
+        return true;
+    }
+    return false;
+}

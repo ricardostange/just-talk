@@ -46,7 +46,7 @@ _Static_assert(sizeof(INPUT)==40 && sizeof(CRED)==80 && sizeof(MSG)==48 && sizeo
 extern void *malloc(size_t),*calloc(size_t,size_t),*realloc(void*,size_t),free(void*);
 extern void *memcpy(void*,const void*,size_t),*memset(void*,int,size_t);
 extern size_t strlen(const char*),wcslen(S);
-extern int strcmp(const char*,const char*),_wcsicmp(S,S),memcmp(const void*,const void*,size_t);
+extern int strcmp(const char*,const char*),_wcsicmp(S,S),wcscmp(S,S),memcmp(const void*,const void*,size_t);
 extern W *wcscpy(W*,S),*wcscat(W*,S);
 extern int _snprintf(char*,size_t,const char*,...);
 extern D GetLastError(void),GetCurrentProcessId(void);
