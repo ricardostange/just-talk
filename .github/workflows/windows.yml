@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 3
         run: |
-          Remove-ItemProperty -Path HKCU:/Software/JustTalk -Name Preferences
+          Remove-Item -Path HKCU:/Software/JustTalk -Recurse -Force -ErrorAction SilentlyContinue
           ./tests/windows.ps1 -InstallerPath downloads/JustTalkSetup.exe
   protocol-tests:
     runs-on: ubuntu-latest

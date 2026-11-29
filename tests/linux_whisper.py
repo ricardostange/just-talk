@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -103,7 +104,12 @@ print('  Frase em português.')
         cli.chmod(0o700)
         lang_log = root / 'languages.txt'
         self.enterContext(patch.dict(os.environ, {'LANG_LOG': str(lang_log)}))
-        session = local.LocalSession(str(cli), model, 'pt')
+        # Build without starting the capture and worker threads this unit test does not need.
+        session = local.LocalSession.__new__(local.LocalSession)
+        session.cli, session.model = str(cli), model
+        session.preferred = session.language = 'pt'
+        session.canceled = threading.Event()
+        session.language_log = tempfile.TemporaryFile()
         try:
             self.assertEqual(session.transcribe(25 * VOICE), 'Frase em português.')
             self.assertEqual(session.transcribe(25 * VOICE), 'Frase em português.')
