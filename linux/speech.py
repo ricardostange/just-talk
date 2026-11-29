@@ -26,9 +26,8 @@ def audio_message(pcm):
                        "audio_base_64": base64.b64encode(pcm).decode("ascii")})
 
 
-class Session:
-    def __init__(self, api_key):
-        self.key = api_key
+class Capture:
+    def __init__(self):
         self.events = queue.SimpleQueue()
         self.changed = threading.Condition()
         self.audio = deque()
@@ -40,7 +39,8 @@ class Session:
                                      "--channels=1", "--latency-msec=100"],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         threading.Thread(target=self.capture, daemon=True).start()
-        threading.Thread(target=self.run, daemon=True).start()
+        self.worker = threading.Thread(target=self.run, daemon=True)
+        self.worker.start()
 
     def idle(self):
         return time.monotonic() - self.last_speech >= IDLE_SECONDS
@@ -54,6 +54,19 @@ class Session:
                 self.changed.notify_all()
         self.mic.terminate()
 
+    def cancel(self):
+        self.stop(idle=True)
+
+    def accept_audio(self, chunk):
+        if len(self.audio) >= MAX_QUEUED_BLOCKS:
+            return False
+        self.audio.append(chunk)
+        self.changed.notify_all()
+        return True
+
+    def finish_audio(self):
+        return True
+
     def capture(self):
         error = ""
         try:
@@ -65,11 +78,9 @@ class Session:
                     with self.changed:
                         if self.idle_stopped:
                             break
-                        if len(self.audio) >= MAX_QUEUED_BLOCKS:
-                            error = "Microphone or network buffer overrun."
+                        if not self.accept_audio(chunk):
+                            error = "Audio buffer overrun."
                             break
-                        self.audio.append(chunk)
-                        self.changed.notify_all()
             if not error and not self.stopping.is_set():
                 error = "Microphone stopped. Check your default input and audio server."
         except OSError:
@@ -82,9 +93,17 @@ class Session:
                 self.mic.kill()
                 self.mic.wait()
             with self.changed:
+                if not (error or self.idle_stopped or self.finish_audio()):
+                    error = "Audio buffer overrun."
                 self.mic_error = error
                 self.finished = True
                 self.changed.notify_all()
+
+
+class Session(Capture):
+    def __init__(self, api_key):
+        self.key = api_key
+        super().__init__()
 
     def run(self):
         note = Live(self).run()

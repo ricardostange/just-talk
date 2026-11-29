@@ -1,6 +1,6 @@
 # Just Talk
 
-Continuous dictation using ElevenLabs Scribe v3 Live for Windows and Linux. On Windows and Linux/X11, focus a text field and press the global shortcut. A short rising sound and a **Recording** indicator near the top of the active monitor mark the start. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 5 seconds without recognized speech it stops sending audio automatically. Press Escape to stop sooner and finalize any remaining phrase. When the microphone stops, the indicator disappears and a short falling sound plays.
+Continuous dictation for Windows and Linux with ElevenLabs Scribe v3 Live or local Whisper Small Q8. On Windows and Linux/X11, focus a text field and press the global shortcut. A short rising sound and a **Recording** indicator near the top of the active monitor mark the start. After roughly 1.5 seconds of silence (plus processing time), Just Talk pastes the finished phrase and keeps listening. After 5 seconds without speech it stops listening automatically. Press Escape to stop sooner and finalize any remaining phrase. When the microphone stops, the indicator disappears and a short falling sound plays.
 
 ## Install on Windows
 
@@ -25,11 +25,22 @@ To uninstall, remove `~/.local/bin/just-talk` and `just-talk.desktop` from `${XD
 
 ## Settings
 
-Open Just Talk, enter your ElevenLabs API key, and choose **Save settings**. Windows uses Credential Manager. Linux stores the key in the settings file mentioned above, readable and writable only by the current user (mode `0600`), not encrypted. Keep the app running to use dictation.
+Open Just Talk, select a **Transcription model**, and choose **Save settings**. Keep the app running to use dictation. The default, **ElevenLabs Scribe v3 Live**, needs internet access and an API key with speech-to-text access. Windows uses Credential Manager. Linux stores the key in the settings file mentioned above, readable and writable only by the current user (mode `0600`), not encrypted. Switching to Whisper preserves your saved key but does not use it.
 
 **Start shortcut** accepts combinations such as `Ctrl+Shift+Space`. The default is `Ctrl+Alt+F8` on Windows and `Ctrl+Shift+F8` on Linux/X11. Just Talk streams microphone audio to Scribe v3 Live while listening, uses automatic language detection, and enables `no_verbatim` to reduce hesitations and false starts. It does not run a second transcription pass.
 
-The app pastes text, but never presses Enter to send it. If the original window is not focused when a phrase is ready, the app copies the unpasted text instead and stops pasting for that session. **Copy last transcript** retrieves the entire transcript. Dictation requires internet access and an ElevenLabs key with speech-to-text access.
+The app pastes text, but never presses Enter to send it. If the original window is not focused when a phrase is ready, the app copies the unpasted text instead and stops pasting for that session. **Copy last transcript** retrieves the entire transcript.
+
+### Whisper Small Q8 (local CPU)
+
+Local mode works offline with automatic language detection, including Brazilian Portuguese. It detects pauses from the microphone level, transcribes each completed phrase on the CPU, and keeps listening. Pasting takes the 1.5-second pause **plus** local processing time. The mic stops after 5 seconds without detected voice activity; already captured phrases can still paste once processing completes. Escape stops recording and finalizes the last phrase.
+
+The [multilingual Small Q8 weights (`ggml-small-q8_0.bin`, 264 MB)](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin) and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) are optional separate downloads. Use whisper.cpp v1.9.2 or newer:
+
+- **Linux:** Put the weights in `${XDG_DATA_HOME:-$HOME/.local/share}/whisper.cpp/models/`. Put `whisper-cli` on `PATH` or at `${XDG_DATA_HOME:-$HOME/.local/share}/whisper.cpp/build/bin/whisper-cli`. An existing local build and model in these paths are reused.
+- **Windows:** Extract the contents of the `Release` folder from [whisper-bin-x64.zip](https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip) (including `whisper-cli.exe` and the DLLs) into `%LOCALAPPDATA%\Programs\JustTalk\whisper\`. Put the weights in that same folder. Windows setup does not download or remove those optional files.
+
+Then reopen Just Talk if necessary, select **Whisper Small Q8 (local CPU)**, and save. No API key is needed for this mode, and no audio is sent over the network.
 
 ## Build
 

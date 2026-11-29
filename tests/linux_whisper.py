@@ -1,0 +1,93 @@
+from pathlib import Path
+import os
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import speech
+import whisper_local as local
+
+SILENCE = bytes(speech.BLOCK)
+VOICE = struct.pack('<h', 1000) * (speech.BLOCK // 2)
+
+
+class WhisperTests(unittest.TestCase):
+    def test_pause_and_manual_flush(self):
+        phrases = local.Phrases()
+        self.assertEqual(phrases.feed(SILENCE), (False, b''))
+        self.assertEqual(phrases.feed(VOICE), (False, b''))
+        self.assertEqual(phrases.feed(VOICE), (True, b''))
+        for _ in range(local.PAUSE_BLOCKS - 1):
+            self.assertEqual(phrases.feed(SILENCE), (False, b''))
+        self.assertEqual(phrases.feed(SILENCE), (False, SILENCE + 2 * VOICE + local.END_PADDING * SILENCE))
+        for _ in range(local.PAUSE_BLOCKS * 2):
+            self.assertEqual(phrases.feed(SILENCE), (False, b''))
+        phrases.feed(VOICE)
+        phrases.feed(VOICE)
+        self.assertEqual(phrases.flush(), SILENCE + 2 * VOICE)
+        self.assertEqual(phrases.flush(), b'')
+
+    def test_long_phrase_bounded(self):
+        phrases = local.Phrases()
+        for _ in range(local.MAX_BLOCKS - 1):
+            self.assertEqual(phrases.feed(VOICE)[1], b'')
+        self.assertEqual(phrases.feed(VOICE), (True, local.MAX_BLOCKS * VOICE))
+
+    def test_local_recognition_from_a_pipe_and_no_cloud_connection(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cli, model = root / 'cli with spaces', root / local.MODEL_NAME
+        cli.write_text('''#!/usr/bin/env python3
+import sys, wave
+assert '-ng' in sys.argv
+assert sys.argv[sys.argv.index('-l') + 1] == 'auto'
+assert sys.argv[sys.argv.index('-m') + 1].endswith('ggml-small-q8_0.bin')
+with wave.open(sys.stdin.buffer, 'rb') as src:
+    assert (src.getframerate(), src.getsampwidth(), src.getnchannels()) == (16000, 2, 1)
+    assert src.getnframes() >= 3200
+    src.readframes(src.getnframes())
+print('  Olá!')
+print('  Continuo ouvindo.  ')
+''')
+        cli.chmod(0o700)
+        read, write = os.pipe()
+        with os.fdopen(read, 'rb') as audio, os.fdopen(write, 'wb', buffering=0) as mic:
+            real_popen = speech.subprocess.Popen
+            fake = self.enterContext(patch.object(speech.subprocess, 'Popen'))
+
+            class Recorder:
+                stdout = audio
+
+                def terminate(self):
+                    mic.close()
+
+                def wait(self, **_):
+                    return 0
+
+            fake.side_effect = lambda args, **kwargs: Recorder() if args[0] == 'parec' else real_popen(args, **kwargs)
+            cloud = self.enterContext(patch.object(speech.websocket, 'create_connection'))
+            session = local.LocalSession(str(cli), model)
+            try:
+                mic.write(2 * VOICE + local.PAUSE_BLOCKS * SILENCE)
+                self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
+                self.assertFalse(session.stopping.is_set())
+                with session.changed:
+                    last = session.last_speech
+                with patch.object(speech.time, 'monotonic', return_value=last + speech.IDLE_SECONDS):
+                    self.assertTrue(session.idle())
+                mic.write(2 * VOICE)
+                session.stop()
+                self.assertEqual(session.events.get(timeout=3), ('segment', 'Olá! Continuo ouvindo.'))
+                self.assertEqual(session.events.get(timeout=3), ('done', ''))
+                cloud.assert_not_called()
+            finally:
+                session.cancel()
+
+    def test_missing_assets(self):
+        with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, {'XDG_DATA_HOME': data}):
+            with self.assertRaisesRegex(ValueError, 'Whisper model not found'):
+                local.assets()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -51,7 +51,7 @@ exec_path=${exec_path//\$/\\\\\$}
 exec_path=${exec_path//\`/\\\\\`}
 exec_path=${exec_path//%/%%}
 {
-    printf '[Desktop Entry]\nType=Application\nName=Just Talk\nComment=ElevenLabs dictation\n'
+    printf '[Desktop Entry]\nType=Application\nName=Just Talk\nComment=Cloud and local dictation\n'
     printf 'Exec="%s"\nIcon=audio-input-microphone\nTerminal=false\nCategories=Utility;Accessibility;\n' "$exec_path"
 } > "$applications/just-talk.desktop"
 printf 'Installed Just Talk. Open it from the applications menu or run:\n  %q\n' "$bin"

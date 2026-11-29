@@ -15,7 +15,12 @@ W *w16copy(W*d,S p){W*r=d;while((*d++=*p++));return r;}
 W *w16cat(W*d,S p){w16copy(d+w16len(d),p);return d;}
 static int w_equal(S a,S b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static bool contains16(S a,S b){size_t n=w16len(b);for(;*a;a++)if(!memcmp(a,b,n*2))return true;return false;}
-static int read_count,auth_error;
+static int read_count,auth_error,http_open,local_decodes;
+static bool whisper_paths(WhisperPaths *paths){return false;}
+static bool whisper_decode(Session *s,const Phrase *p,Buf *text){
+    assert(!s->auth&&p->len>=2*BLOCK);
+    return cat(text,local_decodes++?" Última fala.\n":"\n Olá!\r\n Mundo. \n");
+}
 static volatile int closing,ws_sent,done;
 static uint64_t clock_ms;
 static pthread_t reader;
@@ -41,7 +46,7 @@ B PlaySoundW(S audio,H instance,D flags){
 B CloseHandle(H h){return true;}
 void EnterCriticalSection(LOCK *l){assert(!pthread_mutex_lock(&mutex));}
 void LeaveCriticalSection(LOCK *l){assert(!pthread_mutex_unlock(&mutex));}
-H WinHttpOpen(S a,D b,S c,S d,D e){return (H)1;}
+H WinHttpOpen(S a,D b,S c,S d,D e){http_open++;return (H)1;}
 B WinHttpSetTimeouts(H h,int a,int b,int c,int d){return true;}
 H WinHttpConnect(H h,S host,U port,D f){assert(w_equal(host,L"api.elevenlabs.io")&&port==443);return (H)2;}
 H WinHttpOpenRequest(H h,S verb,S path,S a,S b,S*c,D flags){
@@ -120,6 +125,26 @@ int main(void){
     Session rejected={0};rejected.auth=s.auth;auth_error=1;atomic_set(&done,0);
     transcribe(&rejected);
     assert(!rejected.success&&atomic_read(&done)&&strstr(rejected.error,"HTTP 401"));
+    Session offline={0};offline.local=calloc(1,sizeof *offline.local);assert(offline.local);
+    offline.local->gate.noise=60;offline.last_speech=GetTickCount64();
+    char silence[BLOCK]={0};
+    for(int i=0;i<10;i++)add_audio(&offline,silence,BLOCK);
+    assert(offline.local->queued==0);
+    add_audio(&offline,pcm,BLOCK);add_audio(&offline,pcm,BLOCK);
+    for(int i=0;i<LOCAL_PAUSE-1;i++)add_audio(&offline,silence,BLOCK);
+    assert(offline.local->queued==0);
+    add_audio(&offline,silence,BLOCK);assert(offline.local->queued==1);
+    assert(offline.local->head->len==(LOCAL_LEAD+LOCAL_PAD)*BLOCK);
+    int before=http_open;atomic_set(&done,0);
+    assert(!pthread_create(&worker,0,listen,&offline));
+    expect_segment(&offline,"Olá! Mundo.");assert(!atomic_read(&done));
+    add_audio(&offline,pcm,BLOCK);add_audio(&offline,pcm,BLOCK);
+    EnterCriticalSection(&offline.lock);
+    queue_phrase(&offline,gate_flush(&offline.local->gate));offline.stop=true;
+    LeaveCriticalSection(&offline.lock);
+    assert(!pthread_join(worker,0));
+    expect_segment(&offline,"Última fala.");assert(offline.success&&atomic_read(&done)&&before==http_open);
+    free(offline.local);
     play_cue(true);play_cue(false);assert(cue_count==2);
-    puts("Passed shortcut/JSON, automatic language, no-verbatim, Live VAD, multiple commits, stop flush, idle cutoff and failed authentication.");
+    puts("Passed cloud protocol and key rejection, local segmentation and continuous transcription without HTTP, idle cutoff, and cues.");
 }

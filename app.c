@@ -10,7 +10,9 @@
 #define TAIL_WAIT_MS 2500
 #define IDLE_MS 5000
 #define CREDNAME L"ElevenLabs Live Dictation"
-static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay;
+#include "local_gate.h"
+static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay,enginebox;
+static bool use_local,quit_requested;
 static Shortcut shortcut={0x77,3};static int hotid=101;static bool registered;
 static W *apiKey;static W shortname[90]=L"Ctrl+Alt+F8";
 static const W *readytext=L"Ready. Use your shortcut from any text field.";
@@ -24,13 +26,17 @@ static FOCUS focus(void){FOCUS f={0};f.cbSize=sizeof f;GetGUIThreadInfo(0,&f);re
 static H control(H parent,S cls,S text,D style,int x,int y,int w,int h,int id){
     H c=CreateWindowExW(0,cls,text,(UI)|style,x,y,w,h,parent,(H)(UP)id,instance,0);
     SendMessageW(c,0x30,(UP)font,1);return c;}
-static void settings_enabled(bool yes){EnableWindow(keybox,yes);EnableWindow(shortcutbox,yes);EnableWindow(savebtn,yes);}
+static bool local_selected(void){return SendMessageW(enginebox,0x147,0,0)==1;} // CB_GETCURSEL
+static void settings_enabled(bool yes){
+    EnableWindow(keybox,yes&&!local_selected());EnableWindow(enginebox,yes);
+    EnableWindow(shortcutbox,yes);EnableWindow(savebtn,yes);
+}
 static void loadsettings(void){
     W pref[92]={0}; D n=sizeof pref; Shortcut candidate;
-    // Ignore the old second-pass flag but keep the saved shortcut.
+    // 0 or legacy second-pass flag 1 still mean Live; 2 selects local Whisper.
     if (!RegGetValueW(HKCU,CFG,L"Preferences",8,0,pref,&n) && n>=6 && n<=sizeof pref-2 &&
-        !(n%2) && pref[n/2-1]==0 && pref[0]<=1 && parse_shortcut(pref+1,&candidate)) {
-        shortcut=candidate;wcscpy(shortname,pref+1);
+        !(n%2) && pref[n/2-1]==0 && pref[0]<=2 && parse_shortcut(pref+1,&candidate)) {
+        shortcut=candidate;wcscpy(shortname,pref+1);use_local=pref[0]==2;
     }
     CRED *c=NULL;if(CredReadW(CREDNAME,1,0,&c)){
         if(c->CredentialBlobSize&&c->CredentialBlobSize<600){char *s=calloc(c->CredentialBlobSize+1,1);if(s){memcpy(s,c->CredentialBlob,c->CredentialBlobSize);apiKey=wide(s);
@@ -39,11 +45,12 @@ static void loadsettings(void){
 static void savesettings(void){
     W key[600]={0},name[90];GetWindowTextW(shortcutbox,name,90);Shortcut next;
     if(!parse_shortcut(name,&next)){alert(L"Use Ctrl, Alt, Shift, or Win plus a letter, digit, Space, or F-key. For example, Ctrl+Shift+Space. Windows reserves F12.");return;}
-    GetWindowTextW(keybox,key,600);
+    bool local=local_selected();
+    if(!local)GetWindowTextW(keybox,key,600);
     for (W *k=key; *k; ++k) {
         if (*k<=32 || *k>=127) {alert(L"Paste the API key without spaces or line breaks.");return;}
     }
-    if(!*key&&(!apiKey||!*apiKey)){alert(L"Enter your ElevenLabs API key.");return;}
+    if(!local&&!*key&&(!apiKey||!*apiKey)){alert(L"Enter your ElevenLabs API key.");return;}
     int newid=hotid==101?102:101;
     bool change=!registered||next.mods!=shortcut.mods||next.key!=shortcut.key;
     if(change&&!RegisterHotKey(mainwin,newid,0x4000|next.mods,next.key)){
@@ -58,13 +65,13 @@ static void savesettings(void){
         wipe_key(apiKey);apiKey=replacement;SetWindowTextW(keybox,L"");}
     REGHANDLE reg=0;bool ok=!RegCreateKeyExW(HKCU,CFG,0,0,0,2,0,&reg,0);
     if(ok){
-        W pref[92]={0};wcscpy(pref+1,name);
+        W pref[92]={local?2:0};wcscpy(pref+1,name);
         ok=!RegSetValueExW(reg,L"Preferences",0,3,(const unsigned char*)pref,(wcslen(name)+2)*sizeof(W));
         RegCloseKey(reg);
     }
     if(!ok){if(change)UnregisterHotKey(mainwin,newid);alert(L"Windows could not save your preferences.");return;}
     if(change){if(registered)UnregisterHotKey(mainwin,hotid);hotid=newid;registered=true;}
-    shortcut=next;wcscpy(shortname,name);status(L"Settings saved. You can minimize this window.");
+    shortcut=next;wcscpy(shortname,name);use_local=local;status(L"Settings saved. You can minimize this window.");
 }
 enum { CUE_RATE=16000, CUE_NOTE=880, CUE_FADE=96 };
 typedef struct {
@@ -97,15 +104,32 @@ static void show_overlay(void){
 }
 static void hide_overlay(void){if(overlay){DestroyWindow(overlay);overlay=0;play_cue(false);}}
 typedef struct Block {struct Block *next;D len;char data[BLOCK];} Block;
+enum { LOCAL_PATH=260 };
+typedef struct {W folder[LOCAL_PATH],cli[LOCAL_PATH];} WhisperPaths;
+typedef struct Phrase {struct Phrase *next;size_t len;char data[];} Phrase;
+typedef struct {
+    WhisperPaths paths;VoiceGate gate;
+    Phrase *head,*tail;unsigned queued;bool canceled;
+} Local;
 typedef struct {
     LOCK lock;Block*head,*tail;unsigned queued;bool stop,overrun,idle_stop;
     uint64_t last_speech;
     Buf pending,all,unpasted;W *auth;H socket;
     volatile int reader_end;char error[160];char recv_error[120];
     FOCUS target;MICROPHONE wave;WAVEHDR hdr[NBUF];char samples[NBUF][BLOCK];int prepared,next;
-    bool success,clipboard_ok;
+    bool success,clipboard_ok;Local *local;
 } Session;
 static Session*active;
+#ifdef _WIN32
+static bool local_canceled(Session*s){
+    EnterCriticalSection(&s->lock);bool canceled=s->local->canceled;LeaveCriticalSection(&s->lock);
+    return canceled;
+}
+#include "win_whisper.h"
+#else  // Host protocol tests supply the subprocess boundary.
+static bool whisper_paths(WhisperPaths*);
+static bool whisper_decode(Session*,const Phrase*,Buf*);
+#endif
 static int atomic_read(volatile int*v){return __atomic_load_n(v,__ATOMIC_ACQUIRE);}
 static void atomic_set(volatile int*v,int n){__atomic_store_n(v,n,__ATOMIC_RELEASE);}
 static void seterr(Session*s,const char*msg){_snprintf(s->error,sizeof s->error-1,"%s",msg);}
@@ -115,9 +139,29 @@ static bool inactive(Session*s){
     LeaveCriticalSection(&s->lock);
     return expired;
 }
+// The caller holds the session lock while segmenting and enqueuing audio.
+static void queue_phrase(Session*s,Clip clip){
+    if(!clip.len)return;
+    Local *l=s->local;
+    Phrase *p=l->queued<LOCAL_QUEUE?malloc(sizeof *p+clip.len):NULL;
+    if(!p){s->overrun=true;return;}
+    p->next=NULL;p->len=clip.len;memcpy(p->data,clip.data,clip.len);
+    if(l->tail)l->tail->next=p;else l->head=p;
+    l->tail=p;l->queued++;
+}
 static void add_audio(Session*s,char*data,D n){
     n &= ~(D)1;
-    if(!n)return;Block*b=malloc(sizeof *b);EnterCriticalSection(&s->lock);
+    if(!n)return;
+    if(s->local){
+        EnterCriticalSection(&s->lock);
+        if(!s->local->canceled&&!s->overrun){
+            bool activity;
+            queue_phrase(s,gate_feed(&s->local->gate,data,n,&activity));
+            if(activity)s->last_speech=GetTickCount64();
+        }
+        LeaveCriticalSection(&s->lock);return;
+    }
+    Block*b=malloc(sizeof *b);EnterCriticalSection(&s->lock);
     if(!b||s->queued>=300){s->overrun=true;free(b);}
     else{b->next=0;b->len=n;memcpy(b->data,data,n);
         if(s->tail)s->tail->next=b;else s->head=b;s->tail=b;s->queued++;}
@@ -133,7 +177,9 @@ static void stopmic(Session*s,bool keep){
     if(!s->wave)return;waveInReset(s->wave);if(keep)harvest(s,false);
     for(int i=0;i<s->prepared;i++)waveInUnprepareHeader(s->wave,&s->hdr[i],sizeof(WAVEHDR));
     waveInClose(s->wave);s->wave=0;
-    EnterCriticalSection(&s->lock);s->stop=true;LeaveCriticalSection(&s->lock);
+    EnterCriticalSection(&s->lock);
+    if(keep&&s->local&&!s->local->canceled&&!s->overrun)queue_phrase(s,gate_flush(&s->local->gate));
+    s->stop=true;LeaveCriticalSection(&s->lock);
 }
 static bool startmic(Session*s){
     WAVEFMT fmt={1,1,RATE,RATE*2,2,16,0};if(waveInOpen(&s->wave,0xffffffff,&fmt,0,0,0))return false;
@@ -227,8 +273,39 @@ static bool run_live(Session*s,H con){
     if(*s->recv_error){seterr(s,s->recv_error);return false;}
     return ok;
 }
+static bool run_local(Session*s){
+    Local *local=s->local;
+    for(;;){
+        EnterCriticalSection(&s->lock);
+        bool stop=s->stop,over=s->overrun,canceled=local->canceled;
+        Phrase *p=local->head;
+        if(p){local->head=p->next;if(!local->head)local->tail=NULL;local->queued--;}
+        LeaveCriticalSection(&s->lock);
+        if(canceled||over){free(p);if(over)seterr(s,"Local dictation buffer overrun.");return !over;}
+        if(!p){if(stop)return true;Sleep(8);continue;}
+        Buf text={0};bool ok=whisper_decode(s,p,&text);free(p);
+        // Join multiline CLI output without adding newlines to the target field.
+        size_t out=0;bool space=false;
+        for(size_t i=0;i<text.n;i++){
+            unsigned char c=(unsigned char)text.data[i];
+            if(c<=32){space=out!=0;continue;}
+            if(space)text.data[out++]=' ';
+            text.data[out++]=(char)c;space=false;
+        }
+        if(text.data)text.data[out]=0;
+        EnterCriticalSection(&s->lock);
+        if(ok&&out&&!local->canceled)ok=append_segment(&s->pending,text.data);
+        canceled=local->canceled;
+        LeaveCriticalSection(&s->lock);
+        drop(&text);
+        if(canceled)return true;
+        if(!ok){seterr(s,"Local Whisper failed. Check the executable and Small Q8 model.");return false;}
+    }
+}
 static D transcribe(H arg){
-    Session*s=arg;H http=WinHttpOpen(L"JustTalk/1.0",4,0,0,0),con=0;
+    Session*s=arg;
+    if(s->local){s->success=run_local(s);PostMessageW(mainwin,EV_DONE,(UP)s,0);return 0;}
+    H http=WinHttpOpen(L"JustTalk/1.0",4,0,0,0),con=0;
     if(http){WinHttpSetTimeouts(http,8000,8000,12000,30000);con=WinHttpConnect(http,L"api.elevenlabs.io",443,0);}
     s->success=con&&run_live(s,con);
     if(!s->success&&!*s->error)seterr(s,"The live connection stopped. Check your connection and ElevenLabs key.");
@@ -254,28 +331,44 @@ static bool paste(FOCUS target){
 }
 static void release_session(Session*s){
     stopmic(s,false);while(s->head){Block*n=s->head->next;free(s->head);s->head=n;}
+    if(s->local){
+        while(s->local->head){Phrase*p=s->local->head;s->local->head=p->next;free(p);}
+        free(s->local);
+    }
     drop(&s->pending);drop(&s->all);drop(&s->unpasted);wipe_key(s->auth);DeleteCriticalSection(&s->lock);free(s);
 }
 static void begin(void){
-    if(active)return;if(!apiKey||!*apiKey){ShowWindow(mainwin,9);SetForegroundWindow(mainwin);SetFocus(keybox);alert(L"Save your ElevenLabs API key first.");return;}
+    if(active)return;
+    if(!use_local&&(!apiKey||!*apiKey)){ShowWindow(mainwin,9);SetForegroundWindow(mainwin);SetFocus(keybox);alert(L"Save your ElevenLabs API key first.");return;}
+    WhisperPaths paths;
+    if(use_local&&!whisper_paths(&paths)){
+        ShowWindow(mainwin,9);SetForegroundWindow(mainwin);
+        alert(L"Place whisper-cli.exe, its DLLs, and ggml-small-q8_0.bin in the whisper folder beside JustTalk.exe.");return;
+    }
     if(!RegisterHotKey(mainwin,ESC_ID,0x4000,27)){alert(L"Escape is already reserved by another app.");return;}
     Session*s=calloc(1,sizeof *s);
     if(!s){UnregisterHotKey(mainwin,ESC_ID);alert(L"Could not allocate dictation memory.");return;}
     InitializeCriticalSection(&s->lock);s->target=focus();s->last_speech=GetTickCount64();
-    s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
-    bool recording=s->auth&&startmic(s);
-    if(recording){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");
-        show_overlay();}
+    if(use_local){
+        s->local=calloc(1,sizeof *s->local);
+        if(s->local){s->local->paths=paths;s->local->gate.noise=60;}
+    }else{
+        s->auth=calloc(wcslen(apiKey)+24,sizeof(W));
+        if(s->auth){wcscpy(s->auth,L"xi-api-key: ");wcscat(s->auth,apiKey);wcscat(s->auth,L"\r\n");}
+    }
+    bool recording=(s->local||s->auth)&&startmic(s);
+    if(recording)show_overlay();
     H worker=recording&&overlay?CreateThread(0,0,transcribe,s,0,0):NULL;
     if(!worker){UnregisterHotKey(mainwin,ESC_ID);release_session(s);
         if(overlay)hide_overlay();else if(recording)play_cue(false);
         alert(L"Could not start recording. Check the default microphone and Windows microphone permissions.");return;}
-    CloseHandle(worker);active=s;settings_enabled(false);status(L"Listening. Pause to paste; Escape stops.");
+    CloseHandle(worker);active=s;settings_enabled(false);
+    status(use_local?L"Listening locally. Pause to paste; Escape stops.":L"Listening. Pause to paste; Escape stops.");
 }
 static void end(bool idle){
     if(!active||!active->wave)return;
     EnterCriticalSection(&active->lock);active->idle_stop=idle;LeaveCriticalSection(&active->lock);
-    stopmic(active,!idle);UnregisterHotKey(mainwin,ESC_ID);hide_overlay();
+    stopmic(active,!idle||active->local);UnregisterHotKey(mainwin,ESC_ID);hide_overlay();
     status(idle?L"Stopped after 5 seconds of inactivity.":L"Finishing transcription…");
 }
 static W *recover=NULL;
@@ -302,7 +395,7 @@ static void deliver_segments(Session*s){
 static void complete(Session*s){
     UnregisterHotKey(mainwin,ESC_ID);stopmic(s,false);hide_overlay();deliver_segments(s);
     active=0;settings_enabled(true);
-    if(s->idle_stop){
+    if(s->idle_stop&&(!s->local||s->success)){
         if(s->unpasted.n)status(s->clipboard_ok?L"Stopped after inactivity. Unpasted text is on the clipboard.":
             L"Stopped after inactivity. Clipboard busy; use Copy last transcript to retry.");
         else status(L"Stopped after 5 seconds of inactivity.");
@@ -318,6 +411,7 @@ static void complete(Session*s){
 static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
     switch(message){
     case 0x111:
+        if((w&0xffff)==2&&(w>>16)==1&&!active)settings_enabled(true);
         if((w&0xffff)==4&&!active)savesettings();
         if((w&0xffff)==5){
             W *current=active&&active->all.n?wide(active->all.data):NULL;
@@ -329,14 +423,29 @@ static IP procedure(GUIWINDOW window,GUIMESSAGE message,UP w,IP l){
     case 0x312:if((int)w==hotid)begin();else if(w==ESC_ID)end(false);return 0;
     case 0x113:
         if(active){
-            if(active->wave){if(inactive(active))end(true);else harvest(active,true);}
-            deliver_segments(active);
+            if(active->wave){
+                if(active->local)harvest(active,true);
+                if(inactive(active))end(true);else if(!active->local)harvest(active,true);
+            }
+            if(!quit_requested)deliver_segments(active);
         }
         return 0;
-    case EV_DONE:if((Session*)w==active)complete(active);return 0;
+    case EV_DONE:
+        if((Session*)w==active){
+            if(quit_requested){release_session(active);active=NULL;DestroyWindow(window);}
+            else complete(active);
+        }
+        return 0;
     case 0x10:
+        if(quit_requested)return 0;
         if(active){
             if(MessageBoxW(window,L"Quit and discard pending dictation?",APP,0x24)!=6)return 0;
+            // MessageBox can pump EV_DONE and complete the current session.
+            if(active&&active->local){
+                quit_requested=true;
+                EnterCriticalSection(&active->lock);active->local->canceled=true;LeaveCriticalSection(&active->lock);
+                end(true);return 0;
+            }
             end(true);
         }
         DestroyWindow(window);return 0;
@@ -349,23 +458,29 @@ void start(void){
     instance=GetModuleHandleW(0);SetProcessDPIAware();font=GetStockObject(17);
     CLASS c={.lpfnWndProc=procedure,.hInstance=instance,.hIcon=LoadIconW(instance,(S)1),.hCursor=LoadCursorW(0,(S)32512),.hbrBackground=(H)16,.lpszClassName=CLASSNAME};
     if(!RegisterClassW(&c))ExitProcess(1);loadsettings();
-    mainwin=CreateWindowExW(0,CLASSNAME,APP,0x00ca0000,0x80000000,0x80000000,510,321,0,0,instance,0);
+    mainwin=CreateWindowExW(0,CLASSNAME,APP,0x00ca0000,0x80000000,0x80000000,510,379,0,0,instance,0);
     if(!mainwin)ExitProcess(1);
-    control(mainwin,L"STATIC",L"ElevenLabs API key",0,20,17,465,20,0);
-    keybox=control(mainwin,L"EDIT",L"",0x800000|0x10000|0x20|0x80,20,39,455,24,1);
+    control(mainwin,L"STATIC",L"Transcription model",0,20,17,465,20,0);
+    enginebox=control(mainwin,L"COMBOBOX",L"",0x10000|3,20,39,455,110,2);
+    SendMessageW(enginebox,0x143,0,(IP)L"ElevenLabs Scribe v3 Live"); // CB_ADDSTRING
+    SendMessageW(enginebox,0x143,0,(IP)L"Whisper Small Q8 (local CPU)");
+    SendMessageW(enginebox,0x14e,use_local?1:0,0); // CB_SETCURSEL
+    control(mainwin,L"STATIC",L"ElevenLabs API key",0,20,75,465,20,0);
+    keybox=control(mainwin,L"EDIT",L"",0x800000|0x10000|0x20|0x80,20,97,455,24,1);
     SendMessageW(keybox,0xc5,590,0);
-    control(mainwin,L"STATIC",apiKey?L"A key is saved. Enter a new key here to replace it.":L"Saved once in Windows Credential Manager.",0,20,68,455,20,0);
-    control(mainwin,L"STATIC",L"Start shortcut",0,20,101,455,20,0);
-    shortcutbox=control(mainwin,L"EDIT",shortname,0x800000|0x10000|0x80,20,124,455,24,3);
+    control(mainwin,L"STATIC",apiKey?L"A key is saved. Enter a new key here to replace it.":L"Saved once in Windows Credential Manager.",0,20,126,455,20,0);
+    control(mainwin,L"STATIC",L"Start shortcut",0,20,159,455,20,0);
+    shortcutbox=control(mainwin,L"EDIT",shortname,0x800000|0x10000|0x80,20,182,455,24,3);
     SendMessageW(shortcutbox,0xc5,85,0);
-    control(mainwin,L"STATIC",L"Pause to paste. Escape stops listening.",0,20,152,455,22,0);
-    savebtn=control(mainwin,L"BUTTON",L"Save settings",0x10000|1,20,185,118,32,4);
-    control(mainwin,L"BUTTON",L"Copy last transcript",0x10000,151,185,150,32,5);
-    statusbox=control(mainwin,L"STATIC",readytext,0,20,237,465,37,0);
+    control(mainwin,L"STATIC",L"Pause to paste. Escape stops listening.",0,20,210,455,22,0);
+    savebtn=control(mainwin,L"BUTTON",L"Save settings",0x10000|1,20,243,118,32,4);
+    control(mainwin,L"BUTTON",L"Copy last transcript",0x10000,151,243,150,32,5);
+    statusbox=control(mainwin,L"STATIC",readytext,0,20,295,465,37,0);
+    settings_enabled(true);
     registered=RegisterHotKey(mainwin,hotid,0x4000|shortcut.mods,shortcut.key);
     if(!registered)status(L"Shortcut unavailable. Enter another and save.");
-    else if(!apiKey)status(L"Enter your API key above to start.");
-    SetTimer(mainwin,1,25,0);ShowWindow(mainwin,1);SetFocus(apiKey?shortcutbox:keybox);
+    else if(!apiKey&&!use_local)status(L"Enter your API key above to start.");
+    SetTimer(mainwin,1,25,0);ShowWindow(mainwin,1);SetFocus(use_local?enginebox:apiKey?shortcutbox:keybox);
     MSG m;while(GetMessageW(&m,0,0,0)>0){
         if(m.message==0x312||!IsDialogMessageW(mainwin,&m)){TranslateMessage(&m);DispatchMessageW(&m);}}
     wipe_key(apiKey);free(recover);ExitProcess(0);

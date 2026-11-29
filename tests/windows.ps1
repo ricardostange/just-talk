@@ -51,15 +51,27 @@ function Assert-HotkeyReserved {
 $app = Open-App
 try {
     $h = $app.MainWindowHandle
-    if ([Win]::GetDlgItem($h,2) -ne [IntPtr]::Zero) { throw 'Unexpected transcription mode selector.' }
-    [Win]::SendMessage([Win]::GetDlgItem($h,1),0x0c,0,'ci-placeholder-key') | Out-Null
+    $selector = [Win]::GetDlgItem($h,2)
+    if ($selector -eq [IntPtr]::Zero -or [Win]::Send($selector,0x146,0,0).ToInt64() -ne 2) { throw 'Missing model choices.' }
+    if ([Win]::Send($selector,0x147,0,0).ToInt64() -ne 0) { throw 'Default model should be ElevenLabs.' }
+    [Win]::Send($selector,0x14e,1,0) | Out-Null
     [Win]::SendMessage([Win]::GetDlgItem($h,3),0x0c,0,'Ctrl+Shift+F9') | Out-Null
     [Win]::Send($h,0x111,4,0) | Out-Null
     Assert-HotkeyReserved
 } finally { Close-App $app }
 $app=Open-App
 try {
-    if ([Win]::GetDlgItem($app.MainWindowHandle,2) -ne [IntPtr]::Zero) { throw 'Unexpected transcription mode selector.' }
+    $h = $app.MainWindowHandle
+    $selector = [Win]::GetDlgItem($h,2)
+    if ([Win]::Send($selector,0x147,0,0).ToInt64() -ne 1) { throw 'Local model choice was not saved.' }
+    Assert-HotkeyReserved
+    [Win]::Send($selector,0x14e,0,0) | Out-Null
+    [Win]::SendMessage([Win]::GetDlgItem($h,1),0x0c,0,'ci-placeholder-key') | Out-Null
+    [Win]::Send($h,0x111,4,0) | Out-Null
+} finally { Close-App $app }
+$app=Open-App
+try {
+    if ([Win]::Send([Win]::GetDlgItem($app.MainWindowHandle,2),0x147,0,0).ToInt64() -ne 0) { throw 'Could not switch back to ElevenLabs.' }
     Assert-HotkeyReserved
 } finally { Close-App $app }
-Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, live-only settings window and saved global shortcut.'
+Write-Host 'Verified installer, installed payload, shortcut, uninstall registration, model switching, and saved global shortcut.'

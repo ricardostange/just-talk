@@ -33,6 +33,7 @@ jobs:
       - name: Test the speech protocol, X11 shortcuts and continuous dictation
         run: |
           PYTHONPATH=linux python3 tests/linux_speech.py
+          PYTHONPATH=linux python3 tests/linux_whisper.py
           PYTHONPATH=linux xvfb-run -a python3 tests/linux_x11.py
           PYTHONPATH=linux xvfb-run -a python3 tests/linux_app.py
       - name: Build, install, and launch

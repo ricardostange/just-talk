@@ -12,8 +12,12 @@ from tkinter import messagebox, ttk
 
 from feedback import play_cue
 from speech import IDLE_SECONDS, Session
+import whisper_local
 
 TITLE = "Just Talk"
+LIVE = "elevenlabs"
+LOCAL = "whisper-small-q8"
+ENGINES = {LIVE: "ElevenLabs Scribe v3 Live", LOCAL: "Whisper Small Q8 (local CPU)"}
 DEFAULT_SHORTCUT = "Ctrl+Shift+F8"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "just-talk" / "settings.json"
 
@@ -27,18 +31,20 @@ def load_settings():
         data = json.loads(CONFIG.read_text(encoding="utf-8"))
         key = data.get("api_key")
         shortcut = data.get("shortcut")
-        return (key if valid_key(key) else "", shortcut if isinstance(shortcut, str) else DEFAULT_SHORTCUT)
+        engine = data.get("engine")
+        return (key if valid_key(key) else "", shortcut if isinstance(shortcut, str) else DEFAULT_SHORTCUT,
+                engine if isinstance(engine, str) and engine in ENGINES else LIVE)
     except (OSError, ValueError, AttributeError):
-        return "", DEFAULT_SHORTCUT
+        return "", DEFAULT_SHORTCUT, LIVE
 
 
-def save_settings(key, shortcut):
+def save_settings(key, shortcut, engine):
     CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     output = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG.parent, delete=False)
     temp = Path(output.name)  # NamedTemporaryFile is created with permissions 0600.
     try:
         with output:
-            json.dump({"api_key": key, "shortcut": shortcut}, output)
+            json.dump({"api_key": key, "shortcut": shortcut, "engine": engine}, output)
         temp.replace(CONFIG)
     finally:
         temp.unlink(missing_ok=True)
@@ -57,10 +63,11 @@ class App:
         self.session = self.overlay = self.target = self.keyboard = None
         self.finishing = self.idle_stop = self.pending_copied = False
         self.last = self.pending = ""
-        self.api_key, shortcut = load_settings()
+        self.api_key, shortcut, self.engine = load_settings()
         self.wayland = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
         self.shortcut = tk.StringVar(value=shortcut)
-        self.status = tk.StringVar(value="Save your ElevenLabs API key to start." if not self.api_key else "Ready.")
+        self.status = tk.StringVar(value="Save your ElevenLabs API key to start."
+                                   if self.engine == LIVE and not self.api_key else "Ready.")
 
         shortcut_hint = "Wayland: use the buttons and paste manually."
         if not self.wayland:
@@ -77,6 +84,11 @@ class App:
 
         panel = ttk.Frame(root, padding=16)
         panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Transcription model").pack(anchor="w")
+        self.engine_box = ttk.Combobox(panel, state="readonly", values=list(ENGINES.values()))
+        self.engine_box.set(ENGINES[self.engine])
+        self.engine_box.pack(fill="x", pady=(4, 10))
+        self.engine_box.bind("<<ComboboxSelected>>", lambda _: self.settings_enabled(True))
         ttk.Label(panel, text="ElevenLabs API key" + (" (saved)" if self.api_key else "")).pack(anchor="w")
         self.key_entry = ttk.Entry(panel, width=52, show="*")
         self.key_entry.pack(fill="x", pady=(4, 10))
@@ -95,12 +107,14 @@ class App:
         self.record_button.pack(side="left")
         ttk.Button(buttons, text="Copy last transcript", command=self.copy_last).pack(side="left", padx=8)
         ttk.Label(panel, textvariable=self.status, wraplength=430).pack(anchor="w")
+        self.settings_enabled(True)
         root.bind("<Escape>", lambda _: self.finish())
         root.after(40, self.poll)
 
     def save(self):
-        key = self.key_entry.get() or self.api_key
-        if not valid_key(key):
+        engine = tuple(ENGINES)[self.engine_box.current()]
+        key = (self.key_entry.get() or self.api_key) if engine == LIVE else self.api_key
+        if engine == LIVE and not valid_key(key):
             self.status.set("Enter an ElevenLabs API key without spaces or line breaks.")
             return
         shortcut = self.shortcut.get().strip()
@@ -109,7 +123,7 @@ class App:
             if self.keyboard and not self.keyboard.bind_start(self.keyboard.parse(shortcut)):
                 self.status.set("That shortcut is already in use. Choose another.")
                 return
-            save_settings(key, shortcut)
+            save_settings(key, shortcut, engine)
         except (OSError, ValueError) as exc:
             if self.keyboard and self.keyboard.start != old:
                 if old:
@@ -119,8 +133,9 @@ class App:
                     self.keyboard.start = None
             self.status.set(str(exc) if isinstance(exc, ValueError) else "Could not save settings.")
             return
-        self.api_key = key
-        self.key_entry.delete(0, "end")
+        self.api_key, self.engine = key, engine
+        if engine == LIVE:
+            self.key_entry.delete(0, "end")
         if self.keyboard:
             self.hint.configure(text="X11: the shortcut starts live dictation. Pause to paste; Escape stops.")
         self.status.set("Settings saved.")
@@ -134,10 +149,18 @@ class App:
     def begin(self, global_start):
         if self.session:
             return
-        if not self.api_key:
+        if self.engine == LIVE and not self.api_key:
             self.root.deiconify()
             self.status.set("Save your ElevenLabs API key to start.")
             return
+        local_assets = None
+        if self.engine == LOCAL:
+            try:
+                local_assets = whisper_local.assets()
+            except ValueError as exc:
+                self.root.deiconify()
+                self.status.set(str(exc))
+                return
         target = self.keyboard.focus() if global_start else None
         if global_start and not self.keyboard.bind_escape():
             self.root.deiconify()
@@ -145,7 +168,7 @@ class App:
             return
         play_cue(True)  # Play before opening the microphone, not into the transcription.
         try:
-            self.session = Session(self.api_key)
+            self.session = whisper_local.LocalSession(*local_assets) if local_assets else Session(self.api_key)
         except OSError:
             play_cue(False)
             if global_start:
@@ -156,8 +179,9 @@ class App:
         self.target = target
         self.last = self.pending = ""
         self.pending_copied = self.idle_stop = False
-        self.status.set("Listening… Pause to paste; Escape stops." if self.target else
-                        "Listening… Pauses copy the transcript. Press Stop to end.")
+        listening = "Listening locally…" if self.engine == LOCAL else "Listening…"
+        self.status.set(f"{listening} Pause to paste; Escape stops." if self.target else
+                        f"{listening} Pauses copy the transcript. Press Stop to end.")
         self.record_button.configure(text="Stop listening")
         self.settings_enabled(False)
         self.show_overlay()
@@ -185,8 +209,9 @@ class App:
             play_cue(False)
 
     def settings_enabled(self, enabled):
-        for widget in (self.key_entry, self.save_button):
+        for widget in (self.engine_box, self.save_button):
             widget.state(["!disabled" if enabled else "disabled"])
+        self.key_entry.state(["!disabled" if enabled and self.engine_box.get() == ENGINES[LIVE] else "disabled"])
         if self.keyboard:
             self.short_entry.state(["!disabled" if enabled else "disabled"])
 
@@ -200,7 +225,9 @@ class App:
             self.keyboard.release_escape()
         self.hide_overlay()
         self.record_button.state(["disabled"])
-        if not idle:
+        if idle and self.engine == LOCAL:
+            self.status.set(f"Microphone off after {IDLE_SECONDS} seconds of inactivity. Finishing transcription…")
+        elif not idle:
             self.status.set("Finishing transcription…")
 
     def copy(self, text):
@@ -239,7 +266,7 @@ class App:
             self.keyboard.release_escape()
         self.hide_overlay()
         reason = f"Stopped after {IDLE_SECONDS} seconds of inactivity." if self.idle_stop else "Stopped."
-        if note and not self.idle_stop:
+        if note and (not self.idle_stop or self.engine == LOCAL):
             self.status.set(note)
             self.root.deiconify()
         elif not self.last:
@@ -287,7 +314,7 @@ class App:
         if self.session:
             if not messagebox.askyesno(TITLE, "Quit and discard pending dictation?", parent=self.root):
                 return
-            self.session.stop(idle=True)
+            self.session.cancel()
             self.hide_overlay()
         if self.keyboard:
             self.keyboard.display.close()

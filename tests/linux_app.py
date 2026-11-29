@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import queue
+import tempfile
 import time
 import tkinter as tk
 import unittest
@@ -36,7 +37,7 @@ class ContinuousDictationTest(unittest.TestCase):
         other = tk.Toplevel(root)
         field = tk.Entry(other, width=50)
         field.pack()
-        with patch.object(module, "load_settings", return_value=("test-key", module.DEFAULT_SHORTCUT)):
+        with patch.object(module, "load_settings", return_value=("test-key", module.DEFAULT_SHORTCUT, module.LIVE)):
             app = module.App(root)
         self.addCleanup(app.keyboard.display.close)
         root.update()
@@ -100,6 +101,48 @@ class ContinuousDictationTest(unittest.TestCase):
         until(lambda: app.session is None)
         self.assertIn("5 seconds of inactivity", app.status.get())
         self.assertEqual(cues.call_args_list, [call(True), call(False), call(True), call(False)])
+
+    def test_select_local_without_a_key_and_persist(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(module, "CONFIG", Path(temp) / "settings.json"))
+        self.enterContext(patch.object(module, "play_cue"))
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        app = module.App(root)
+        self.addCleanup(app.keyboard.display.close)
+        try:
+            self.assertEqual(app.engine, module.LIVE)
+            app.engine_box.current(1)
+            app.engine_box.event_generate("<<ComboboxSelected>>")
+            root.update()
+            self.assertTrue(app.key_entry.instate(["disabled"]))
+            app.save()
+            self.assertEqual(module.load_settings(), ("", module.DEFAULT_SHORTCUT, module.LOCAL))
+            self.assertEqual(module.CONFIG.stat().st_mode & 0o777, 0o600)
+            with patch.object(module.whisper_local, "assets", side_effect=ValueError("No model")):
+                app.begin(False)
+                self.assertIsNone(app.session)
+                self.assertEqual(app.status.get(), "No model")
+            with patch.object(module, "Session") as live, patch.object(module.whisper_local, "assets",
+                    return_value=("whisper-cli", Path("model"))), patch.object(module.whisper_local,
+                    "LocalSession", return_value=FakeSession("test-key")) as local:
+                app.begin(False)
+                live.assert_not_called()
+                local.assert_called_once_with("whisper-cli", Path("model"))
+                self.assertIn("Listening locally", app.status.get())
+                self.assertTrue(app.engine_box.instate(["disabled"]))
+                app.complete("")
+                self.assertTrue(app.engine_box.instate(["!disabled", "readonly"]))
+            app.engine_box.current(0)
+            app.engine_box.event_generate("<<ComboboxSelected>>")
+            app.key_entry.insert(0, "test-key")
+            app.save()
+            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LIVE))
+            app.engine_box.current(1)
+            app.save()
+            self.assertEqual(module.load_settings(), ("test-key", module.DEFAULT_SHORTCUT, module.LOCAL))
+        finally:
+            app.hide_overlay()
 
 
 if __name__ == "__main__":
