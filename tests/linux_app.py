@@ -95,7 +95,7 @@ class ContinuousDictationTest(unittest.TestCase):
         self.assertIsNone(app.overlay)
         idle_session.events.put(("done", ""))
         until(lambda: app.session is None)
-        self.assertIn("10 seconds of inactivity", app.status.get())
+        self.assertIn("5 seconds of inactivity", app.status.get())
 
 
 if __name__ == "__main__":

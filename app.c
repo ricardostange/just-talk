@@ -7,7 +7,7 @@
 #define NBUF 12
 #define TAIL_BLOCKS 20  // 2 seconds for the 1.5 s server VAD.
 #define TAIL_WAIT_MS 2500
-#define IDLE_MS 10000
+#define IDLE_MS 5000
 #define CREDNAME L"ElevenLabs Live Dictation"
 static H mainwin,keybox,shortcutbox,savebtn,statusbox,instance,font,overlay;
 static Shortcut shortcut={0x77,3};static int hotid=101;static bool registered;
@@ -252,7 +252,7 @@ static void end(bool idle){
     if(!active||!active->wave)return;
     EnterCriticalSection(&active->lock);active->idle_stop=idle;LeaveCriticalSection(&active->lock);
     stopmic(active,!idle);UnregisterHotKey(mainwin,ESC_ID);hide_overlay();
-    status(idle?L"Stopped after 10 seconds of inactivity.":L"Finishing transcription…");
+    status(idle?L"Stopped after 5 seconds of inactivity.":L"Finishing transcription…");
 }
 static W *recover=NULL;
 static void deliver_segments(Session*s){
@@ -281,7 +281,7 @@ static void complete(Session*s){
     if(s->idle_stop){
         if(s->unpasted.n)status(s->clipboard_ok?L"Stopped after inactivity. Unpasted text is on the clipboard.":
             L"Stopped after inactivity. Clipboard busy; use Copy last transcript to retry.");
-        else status(L"Stopped after 10 seconds of inactivity.");
+        else status(L"Stopped after 5 seconds of inactivity.");
     }
     else if(!s->success){W*error=wide(s->error);status(error?error:L"Transcription failed.");free(error);ShowWindow(mainwin,4);}
     else if(!s->all.n)status(L"Stopped. No speech recognized.");

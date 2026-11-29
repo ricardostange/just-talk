@@ -15,7 +15,7 @@ BLOCK = 3200  # 100 ms of mono 16-bit PCM.
 MAX_QUEUED_BLOCKS = 300
 TAIL_BLOCKS = 20  # At stop, give the 1.5 s server VAD enough silence to commit.
 TAIL_WAIT = 2.5
-IDLE_SECONDS = 10
+IDLE_SECONDS = 5
 LIVE_URL = ("wss://api.elevenlabs.io/v1/speech-to-text/realtime"
             "?model_id=scribe_v3_live&audio_format=pcm_16000&commit_strategy=vad"
             "&vad_silence_threshold_secs=1.5&keepalive_interval_ms=4000&no_verbatim=true")
